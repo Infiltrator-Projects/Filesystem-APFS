@@ -5,7 +5,9 @@
 The only installed filesystem provider is `/System/Filesystems/APFS.so`,
 exporting `infiltrator_filesystem_api_v2`. Its hosted read-only Common V2
 CORE implementation provides PROBE, MOUNT/UNMOUNT, STAT, LIST and READ,
-and the hosted VOLUME group provides QUERY, LABEL_GET and FORMAT. File contents and directories are read
+and the hosted VOLUME group provides QUERY, LABEL_GET and FORMAT.
+The current hosted descriptor additionally exposes METADATA GET_MODE and
+DEFRAG MAP; relocation and general mutation are not advertised. File contents and directories are read
 through `native/apfs_v2_reader.c`; hosted mounting also checks the source-owned
 checkpoint/spaceman summary in `native/apfs_native.c`.
 
@@ -44,8 +46,8 @@ and no host-write callbacks.
 - The current workflow additionally probes independently formatted APFS
   containers, but the deliberately restricted flat-catalogue namespace test
   does **not** establish support for arbitrary real-world APFS datasets.
-- No current production BOOT V2 validator result exists because BOOT itself
-  is not yet Common V2-capable. An earlier validator report must not be
+- At the historical 22 November 2026 qualification checkpoint no production
+  BOOT V2 validator result existed. Current integration requires separate evidence. An earlier validator report must not be
   relabelled as current V2 acceptance.
 - A disposable OVMF boot reading the actual kernel and initramfs via the
   packaged APFS.so has not been qualified. No firmware-compatible release
