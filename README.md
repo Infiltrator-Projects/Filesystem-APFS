@@ -10,7 +10,7 @@ NX superblocks, checkpoint descriptors, object maps, space manager and catalogue
 
 ## 3. Common V2 implementation and capabilities
 
-The hosted descriptor declares probe, mount, stat, directory enumeration, read, query, label retrieval and format. The carrier also embeds a freestanding ELF; the documented firmware profile recognises containers, and must not be assumed to implement the full hosted namespace. Independent container tests exercise multiple transfer sizes. The canonical entry point is `infiltrator_filesystem_api_v2`. Consumers must negotiate the actual profile and operation masks and use bounded, partition-relative host I/O. A source-level callback does not by itself establish that every format variant or host profile is qualified.
+The hosted descriptor exports read-only CORE probe, mount/unmount, stat, list and read; VOLUME query, label retrieval and native format; METADATA mode retrieval; and DEFRAG extent map only. The same bounded namespace reader is built into the freestanding ELF embedded in the carrier. Neither profile establishes arbitrary APFS namespace coverage. The hosted format and map callbacks do not establish writable mounting, relocation or journal/checkpoint recovery. Independent container tests exercise multiple transfer sizes. The canonical entry point is `infiltrator_filesystem_api_v2`. Consumers must negotiate the actual profile and operation masks and use bounded, partition-relative host I/O. A source-level callback does not by itself establish that every format variant or host profile is qualified.
 
 ## 4. Integrity, mutation, allocation and recovery
 
