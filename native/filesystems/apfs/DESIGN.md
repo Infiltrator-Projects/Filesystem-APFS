@@ -8,7 +8,7 @@ The canonical installed provider is `APFS.so`. Its Common V2 descriptor is imple
 
 Validate container geometry, NX checkpoint identity and Fletcher checksums, object map mappings and catalogue records before trusting offsets. B-tree keys and values must lie within the record area, not the footer. Distinct records must not overlap; ambiguous object mappings must be rejected. Preserve host I/O errors and bound all partition-relative reads. Unsupported feature combinations fail closed. The reader's supported tree shapes and object/extent representations are limited by the native implementation and its exact regression tests, not the complete APFS format.
 
-The hosted descriptor includes read-only namespace operations and a separate format operation; this does not imply arbitrary writable mounting, encryption, snapshots, multivolume or recovery support. See [README](../../../README.md) and [namespace regression tests](../../../tests/test_apfs_v2_namespace.c).
+The hosted descriptor includes read-only namespace operations, mode retrieval, extent mapping and a separate format operation; this does not imply arbitrary writable mounting, encryption, snapshots, multivolume or recovery support. See [README](../../../README.md) and [namespace regression tests](../../../tests/test_apfs_v2_namespace.c).
 
 ## Distribution
 
@@ -23,7 +23,7 @@ The imported source is the exact Git tree
 `03187127cd2e62cf78321cdb942eb3a7b17981f9`; all 38 source,
 build and licence files were verified against the original blob hashes.
 
-This is working implementation code, **not** a discarded reference. The
+This is inherited implementation source, preserved as historical reference and engineering provenance, not the production filesystem authority. The
 upstream version supplied its own `obj-m = apfs.o` Kbuild and DKMS support.
 Its existing copyright and licence notices are retained verbatim.
 
