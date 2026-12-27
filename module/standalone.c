@@ -187,7 +187,7 @@ static void sift(unsigned char *p,size_t root,size_t n,size_t width,int (*cmp)(c
 }
 void qsort(void *base,size_t count,size_t width,int (*cmp)(const void *,const void *))
 {
-    unsigned char *p=base;if(!p||!width||count<2||count>SIZE_MAX/width||!cmp)return;
+    unsigned char *p=base;if(!width||count<2||count>SIZE_MAX/width)return;
     for(size_t i=count/2;i;)sift(p,--i,count,width,cmp);
     for(size_t i=count;i>1;){--i;swap(p,p+i*width,width);sift(p,0,i,width,cmp);}
 }
