@@ -331,14 +331,18 @@ int main(int argc,char **argv)
     CHECK(core->stat(mount,"/boot/kernel.bin",&entry)==IFS_FS_CORRUPT);
     CHECK(core->read(mount,"/boot/kernel.bin",0u,readback,1u)==IFS_FS_CORRUPT);
     CHECK(core->unmount(mount)==IFS_FS_OK);
-    /* A second checksummed inode key must fail independently of duplicate
-     * directory entries, through the production Common V2 read path. */
+    /* The allocation scan catches a duplicate regular inode at mount.
+     * Also exercise the namespace parser independently of that early exit. */
     CHECK(make_image(0,1,0)==0);
     info.structure_bytes=sizeof(info);mount=NULL;
-    CHECK(core->mount(&host,&mount,&info)==IFS_FS_OK && mount);
-    CHECK(core->stat(mount,"/boot/kernel.bin",&entry)==IFS_FS_CORRUPT);
-    CHECK(core->read(mount,"/boot/kernel.bin",0u,readback,1u)==IFS_FS_CORRUPT);
-    CHECK(core->unmount(mount)==IFS_FS_OK);
+    CHECK(core->mount(&host,&mount,&info)==IFS_FS_CORRUPT && !mount);
+    IfsApfsReader *duplicate=NULL;
+    uint32_t size=0u;
+    uint64_t total=0u;
+    CHECK(ifs_apfs_reader_open(&host,&duplicate,&size,&total)==IFS_FS_OK && duplicate);
+    CHECK(ifs_apfs_reader_stat(duplicate,"/boot/kernel.bin",&entry)==IFS_FS_CORRUPT);
+    CHECK(ifs_apfs_reader_read(duplicate,"/boot/kernel.bin",0u,readback,1u)==IFS_FS_CORRUPT);
+    ifs_apfs_reader_close(duplicate);
     /* Distinct directory catalogue records cannot alias the same key or
      * value bytes, even when each TOC entry is individually in range. */
     CHECK(make_image(0,0,0)==0);
