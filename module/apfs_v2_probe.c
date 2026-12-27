@@ -13,6 +13,7 @@
  * reentrant host callbacks. Return BUSY rather than waiting inside host
  * I/O or freeing a live reader. This is an exclusion gate, not a claim
  * of parallel I/O across mounted volumes. */
+extern void fs_bind_allocator(const IfsFsHostRuntimeV2 *);
 static atomic_flag operation_gate=ATOMIC_FLAG_INIT;
 static int enter_operation(void)
 {
@@ -108,8 +109,10 @@ static int native_mount_impl(const IfsFsHostRuntimeV2 *host, void **output,
         host->structure_bytes : sizeof(volume->host);
     memcpy(&volume->host, host, host_bytes);
     volume->host.structure_bytes = (uint32_t)host_bytes;
+    fs_bind_allocator(&volume->host);
     const int analysis_status =
         apfs_analyse_host_v2(host, &volume->media, error, sizeof(error));
+    fs_bind_allocator(NULL);
     if (analysis_status != IFS_FS_OK) {
         host->release(host->context, volume);
         return analysis_status;
@@ -562,7 +565,7 @@ static const IfsFsGroupHeaderV2 *query(uint32_t id, uint32_t lo, uint32_t hi) {
 }
 static const IfsFsModuleApiV2 api = {
     IFS_FS_COMMON_ABI_V2, sizeof(IfsFsModuleApiV2), "apfs",
-    IFS_FS_PROFILE_HOSTED, IFS_FS_GROUP_BIT(IFS_FS_GROUP_CORE) |
+    (IFS_FS_PROFILE_HOSTED | IFS_FS_PROFILE_FREESTANDING | IFS_FS_PROFILE_FIRMWARE), IFS_FS_GROUP_BIT(IFS_FS_GROUP_CORE) |
         IFS_FS_GROUP_BIT(IFS_FS_GROUP_VOLUME)
         | IFS_FS_GROUP_BIT(IFS_FS_GROUP_FORMAT_PROFILE)|IFS_FS_GROUP_BIT(IFS_FS_GROUP_METADATA)|
         IFS_FS_GROUP_BIT(IFS_FS_GROUP_DEFRAG), query

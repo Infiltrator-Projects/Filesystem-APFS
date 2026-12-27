@@ -82,18 +82,16 @@ jobs:
             sh tests/format_media.sh "$RUNNER_TEMP/apfs-format" "$RUNNER_TEMP/$profile/System/Filesystems/APFS.so" "$(command -v apfsck)"
             bash tests/container-media.sh "$RUNNER_TEMP/apfs-probe" "$RUNNER_TEMP/$profile/System/Filesystems/APFS.so"
           done
-      - name: Verify exact embedded APFS V2 firmware ELF from each packaged installer
+      - name: Verify exact standalone APFS V2 ELF from each packaged installer
         run: |
           set -euo pipefail
           check="$RUNNER_TEMP/apfs-firmware-verify"
           cmake -S . -B "$check" -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Release
-          cmake --build "$check" --target apfs-firmware-v2-namespace-test apfs-firmware --parallel 2
+          cmake --build "$check" --target apfs-firmware-v2-namespace-test apfs-driver --parallel 2
           for root in portable native-root; do
             carrier="$RUNNER_TEMP/$root/System/Filesystems/APFS.so"
-            payload="$RUNNER_TEMP/$root-firmware.so"
-            objcopy --dump-section ".infiltrator_boot=$payload" "$carrier"
-            cmp -- "$payload" "$check/firmware/APFS.so"
-            "$check/apfs-firmware-v2-namespace-test" "$payload"
+            bash tests/check-single-driver.sh "$carrier"
+            "$check/apfs-firmware-v2-namespace-test" "$carrier"
           done
       - uses: actions/upload-artifact@v4
         with:

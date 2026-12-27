@@ -38,9 +38,7 @@ int main(int argc, char **argv)
     memcpy(&entry, &symbol, sizeof(entry));
     const IfsFsModuleApiV2 *api = entry();
     REQUIRE(ifs_fs_api_v2_valid(api, "apfs"));
-    const char *suffix = strrchr(argv[1], '.');
-    uint32_t profile = suffix && !strcmp(suffix, ".elf") ?
-        IFS_FS_PROFILE_FREESTANDING | IFS_FS_PROFILE_FIRMWARE : IFS_FS_PROFILE_HOSTED;
+    uint32_t profile = (IFS_FS_PROFILE_HOSTED | IFS_FS_PROFILE_FREESTANDING | IFS_FS_PROFILE_FIRMWARE);
     REQUIRE(api->runtime_profiles == profile);
     const IfsFsCoreOpsV2 *core = (const void *)ifs_fs_group_v2(api, IFS_FS_GROUP_CORE);
     REQUIRE(core && core->probe);

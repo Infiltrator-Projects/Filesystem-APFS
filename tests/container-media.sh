@@ -9,7 +9,7 @@ cd "$work"
 truncate -s 128M clean.img
 mkapfs -L CommonV2 clean.img
 apfsck clean.img
-objcopy --dump-section .infiltrator_boot=reader.elf "$module" carrier-copy.so
+cp -- "$module" "reader.elf"
 test -s reader.elf
 test -z "$(nm -Du reader.elf)"
 if readelf -dW reader.elf | grep '(NEEDED)' >/dev/null; then exit 1; fi

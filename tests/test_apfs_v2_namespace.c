@@ -194,8 +194,7 @@ int main(int argc,char **argv)
         api=infiltrator_filesystem_api_v2();
     }
     CHECK(ifs_fs_api_v2_valid(api,"apfs"));
-    CHECK(api->runtime_profiles==(IFS_FS_PROFILE_FREESTANDING|
-                                 IFS_FS_PROFILE_FIRMWARE));
+    CHECK(api->runtime_profiles==(IFS_FS_PROFILE_HOSTED | IFS_FS_PROFILE_FREESTANDING | IFS_FS_PROFILE_FIRMWARE));
     const IfsFsCoreOpsV2 *core=(const void *)
         ifs_fs_group_v2(api,IFS_FS_GROUP_CORE);
     CHECK(core && core->header.capabilities==

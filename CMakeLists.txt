@@ -18,31 +18,11 @@ set_property(DIRECTORY "${infiltratr_common_SOURCE_DIR}" PROPERTY EXCLUDE_FROM_A
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/version.h"
   "#define LD_VERSION \"${PROJECT_VERSION}\"\n")
 
-# Only the native APFS on-disk analyser and Common V2 adapter form APFS.so.
-# The historical worker/fixture API is compiled exclusively for regression
-# tests until its consumers have their own Common V2 implementation.
-set(APFS_FIRMWARE_ELF "${CMAKE_CURRENT_BINARY_DIR}/firmware/APFS.so")
-add_custom_command(OUTPUT "${APFS_FIRMWARE_ELF}"
- COMMAND "${CMAKE_COMMAND}" -S "${CMAKE_CURRENT_SOURCE_DIR}/module/firmware"
-   -B "${CMAKE_CURRENT_BINARY_DIR}/firmware" -DCMAKE_BUILD_TYPE=Release
-   "-DCMAKE_C_COMPILER=${CMAKE_C_COMPILER}" "-DCOMMON_INCLUDE_DIR=${infiltratr_common_SOURCE_DIR}/include"
- COMMAND "${CMAKE_COMMAND}" --build "${CMAKE_CURRENT_BINARY_DIR}/firmware"
- DEPENDS module/firmware/CMakeLists.txt module/firmware/runtime.c module/firmware/descriptor.c
-   native/apfs_probe.c native/apfs_disk.h native/apfs_v2_reader.c
-   native/apfs_v2_reader.h
-   "${infiltratr_common_SOURCE_DIR}/include/infiltratr/filesystem_module_v2.h"
- VERBATIM)
-add_custom_target(apfs-firmware DEPENDS "${APFS_FIRMWARE_ELF}")
 add_library(apfs-driver SHARED
   native/apfs_probe.c
   native/apfs_native.c
   native/apfs_v2_reader.c
   module/apfs_v2_probe.c)
-add_dependencies(apfs-driver apfs-firmware)
-set_property(TARGET apfs-driver APPEND PROPERTY LINK_DEPENDS "${APFS_FIRMWARE_ELF}")
-add_custom_command(TARGET apfs-driver POST_BUILD
- COMMAND "${CMAKE_OBJCOPY}" --add-section ".infiltrator_boot=${APFS_FIRMWARE_ELF}"
-   --set-section-flags .infiltrator_boot=readonly "$<TARGET_FILE:apfs-driver>" VERBATIM)
 set_target_properties(apfs-driver PROPERTIES
   PREFIX "" OUTPUT_NAME "APFS" SUFFIX ".so"
   C_VISIBILITY_PRESET hidden)
@@ -57,7 +37,28 @@ target_compile_options(apfs-driver PRIVATE
 target_link_options(apfs-driver PRIVATE
   -Wl,-z,defs -Wl,--gc-sections
   "-Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/module/v2-only.map")
-target_link_libraries(apfs-driver PRIVATE InfiltratrCommon::Common OpenSSL::Crypto)
+# One standalone Common V2 ELF. Boot supplies a read-only host at run time.
+target_sources(apfs-driver PRIVATE module/standalone.c
+  "${infiltratr_common_SOURCE_DIR}/src/arithmetic.c")
+set_source_files_properties(module/standalone.c PROPERTIES COMPILE_OPTIONS "-fno-lto")
+set_target_properties(apfs-driver PROPERTIES NO_SONAME TRUE)
+target_include_directories(apfs-driver PRIVATE "${infiltratr_common_SOURCE_DIR}/include")
+target_compile_options(apfs-driver PRIVATE -ffunction-sections -fdata-sections -fvisibility=hidden
+  -ffreestanding -fno-builtin -fno-stack-protector -fno-tree-loop-distribute-patterns -mno-red-zone -mgeneral-regs-only -fcf-protection=none -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0)
+# GCC training and sanitizer runs use compiler instrumentation. Never install
+# those temporary objects. The final profile-use build must pass the ELF audit.
+if("${CMAKE_C_FLAGS} ${CMAKE_C_FLAGS_RELEASE} ${CMAKE_SHARED_LINKER_FLAGS}" MATCHES "-f(profile-generate|sanitize)")
+  set(IFS_TEST_INSTRUMENTED TRUE)
+  target_link_options(apfs-driver PRIVATE -Wl,-Bsymbolic)
+  install(CODE [[message(FATAL_ERROR "Instrumented test output cannot be installed")]])
+else()
+  target_link_options(apfs-driver PRIVATE
+    -ffreestanding -fno-builtin -fno-stack-protector -fno-tree-loop-distribute-patterns -mno-red-zone -mgeneral-regs-only -fcf-protection=none -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0
+    -nostdlib -Wl,-Bsymbolic,-z,defs,-z,noexecstack,-z,relro,-z,now,-z,nopack-relative-relocs,-z,max-page-size=4096 -Wl,--gc-sections)
+  add_custom_command(TARGET apfs-driver POST_BUILD
+    COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/check-single-driver.sh" "$<TARGET_FILE:apfs-driver>"
+    VERBATIM)
+endif()
 
 if(BUILD_TESTING)
   add_executable(apfs-native-format-test tests/test_format.c)
@@ -102,7 +103,6 @@ if(BUILD_TESTING)
 
   add_executable(apfs-firmware-v2-namespace-test
     tests/test_apfs_v2_namespace.c
-    module/firmware/descriptor.c
     native/apfs_probe.c
     native/apfs_v2_reader.c)
   target_include_directories(apfs-firmware-v2-namespace-test PRIVATE
@@ -110,11 +110,11 @@ if(BUILD_TESTING)
     "${infiltratr_common_SOURCE_DIR}/include")
   target_compile_options(apfs-firmware-v2-namespace-test PRIVATE
     -Wall -Wextra -Wpedantic -Werror)
-  target_link_libraries(apfs-firmware-v2-namespace-test PRIVATE ${CMAKE_DL_LIBS})
+  target_link_libraries(apfs-firmware-v2-namespace-test PRIVATE apfs-driver ${CMAKE_DL_LIBS})
   add_test(NAME apfs-freestanding-v2-namespace
     COMMAND apfs-firmware-v2-namespace-test)
-  add_test(NAME apfs-embedded-freestanding-v2-namespace
-    COMMAND apfs-firmware-v2-namespace-test "${APFS_FIRMWARE_ELF}")
+  add_test(NAME apfs-dlopen-standalone-v2-namespace
+    COMMAND apfs-firmware-v2-namespace-test "$<TARGET_FILE:apfs-driver>")
 
   add_executable(apfs-v2-probe-test tests/test_apfs_v2_probe.c)
   target_include_directories(apfs-v2-probe-test PRIVATE

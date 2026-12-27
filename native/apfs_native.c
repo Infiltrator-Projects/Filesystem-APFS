@@ -156,10 +156,20 @@ static void set_error(char *error, size_t error_size, const char *format, ...)
 {
     if (error == NULL || error_size == 0U)
         return;
+#if defined(IFS_APFS_V2_PRODUCTION)
+    /* The V2 ABI returns the typed status, with no host printf interface. */
+    size_t n = 0;
+    while (n + 1 < error_size && format[n] && format[n] != '%') {
+        error[n] = format[n];
+        ++n;
+    }
+    error[n] = 0;
+#else
     va_list args;
     va_start(args, format);
     (void)vsnprintf(error, error_size, format, args);
     va_end(args);
+#endif
 }
 
 static bool power_of_two(uint32_t value)
@@ -282,8 +292,10 @@ done:
 
 static void reader_close(Reader *reader)
 {
+#if !defined(IFS_APFS_V2_PRODUCTION)
     if (reader->fd >= 0)
         (void)close(reader->fd);
+#endif
     reader->fd = -1;
 }
 
