@@ -104,6 +104,25 @@ static int make_image(int duplicate_name,int duplicate_inode,int extent_case)
     for(unsigned i=0;i<16u;++i)nx[72u+i]=(uint8_t)(i+1u);
     put32(nx+104u,2u);put64(nx+112u,1u);
     put32(nx+136u,0u);put32(nx+140u,2u);
+    /* Include the checkpoint map, spaceman and allocation bitmap required
+     * by the full driver. Blocks 0..24 contain all objects and extents. */
+    put64(nx+152u,200u);
+    uint8_t *map=disk+BLOCK, *sm=disk+3u*BLOCK;
+    uint8_t *cib=disk+4u*BLOCK, *bitmap=disk+5u*BLOCK;
+    object(map,1u,0x4000000cu,0u);
+    put32(map+32u,1u);put32(map+36u,1u);
+    put32(map+40u,0x80000005u);put32(map+48u,BLOCK);
+    put64(map+64u,200u);put64(map+72u,3u);seal(map);
+    object(sm,200u,0x80000005u,0u);
+    put32(sm+32u,BLOCK);put32(sm+36u,BLOCK_COUNT);put32(sm+40u,1u);
+    put64(sm+48u,BLOCK_COUNT);put64(sm+56u,1u);put32(sm+64u,1u);
+    put64(sm+72u,BLOCK_COUNT-25u);put32(sm+80u,1024u);
+    put64(sm+1024u,4u);seal(sm);
+    object(cib,4u,0x40000007u,0u);
+    put32(cib+36u,1u);put64(cib+40u,XID);
+    put32(cib+56u,BLOCK_COUNT);put32(cib+60u,BLOCK_COUNT-25u);
+    put64(cib+64u,5u);seal(cib);
+    memset(bitmap,0,BLOCK);put32(bitmap,(1u<<25u)-1u);
     put64(nx+160u,8u);put32(nx+180u,1u);put64(nx+184u,100u);
     seal(nx);
     memcpy(disk+2u*BLOCK,nx,BLOCK);
