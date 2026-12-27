@@ -464,6 +464,27 @@ static const IfsFsMetadataOpsV2 metadata_ops={
     .header={IFS_FS_GROUP_ABI_V2,sizeof(metadata_ops),IFS_FS_GROUP_METADATA,0u,IFS_FS_META_GET_MODE},
     .get=metadata_get
 };
+/* Describe the canonical hosted format. Formatting still checks
+ * the actual host layout, sector size, alignment and write lease. */
+static int default_format_profile(IfsFsFormatProfileV2 *p)
+{
+    if(!p || p->structure_bytes<sizeof(*p))return IFS_FS_INVALID;
+    *p=(IfsFsFormatProfileV2){
+        .structure_bytes=sizeof(*p),.flags=IFS_FS_FORMAT_ACCEPTS_LABEL,
+        .format_variant=1u,.probe_variant=1u,
+        .exact_block_bytes=F_BLOCK,.layout=IFS_FS_LAYOUT_MULTI_EXTENT,
+        .minimum_bytes=UINT64_C(131072)*1024u,
+        .recommended_bytes=UINT64_C(128)*1024u*1024u,
+        .maximum_bytes=UINT64_C(256)*1024u*1024u
+    };
+    return IFS_FS_OK;
+}
+static const IfsFsFormatProfileOpsV2 format_profile_group={
+    .header={IFS_FS_GROUP_ABI_V2,sizeof(IfsFsFormatProfileOpsV2),
+             IFS_FS_GROUP_FORMAT_PROFILE,0u,IFS_FS_FORMAT_PROFILE_DEFAULT},
+    .get_default=default_format_profile
+};
+
 static const IfsFsVolumeOpsV2 volume_ops = {
     .header = {IFS_FS_GROUP_ABI_V2, sizeof(IfsFsVolumeOpsV2),
                IFS_FS_GROUP_VOLUME, 0u, IFS_FS_VOLUME_QUERY|IFS_FS_VOLUME_FORMAT|IFS_FS_VOLUME_LABEL_GET},
@@ -533,6 +554,7 @@ static const IfsFsGroupHeaderV2 *query(uint32_t id, uint32_t lo, uint32_t hi) {
     if (lo > IFS_FS_GROUP_ABI_V2 || hi < IFS_FS_GROUP_ABI_V2)
         return NULL;
     if (id == IFS_FS_GROUP_CORE) return &core.header;
+    if (id == IFS_FS_GROUP_FORMAT_PROFILE) return &format_profile_group.header;
     if (id == IFS_FS_GROUP_VOLUME) return &volume_ops.header;
     if (id == IFS_FS_GROUP_METADATA) return &metadata_ops.header;
     if (id == IFS_FS_GROUP_DEFRAG) return &defrag_ops.header;
@@ -541,7 +563,8 @@ static const IfsFsGroupHeaderV2 *query(uint32_t id, uint32_t lo, uint32_t hi) {
 static const IfsFsModuleApiV2 api = {
     IFS_FS_COMMON_ABI_V2, sizeof(IfsFsModuleApiV2), "apfs",
     IFS_FS_PROFILE_HOSTED, IFS_FS_GROUP_BIT(IFS_FS_GROUP_CORE) |
-        IFS_FS_GROUP_BIT(IFS_FS_GROUP_VOLUME)|IFS_FS_GROUP_BIT(IFS_FS_GROUP_METADATA)|
+        IFS_FS_GROUP_BIT(IFS_FS_GROUP_VOLUME)
+        | IFS_FS_GROUP_BIT(IFS_FS_GROUP_FORMAT_PROFILE)|IFS_FS_GROUP_BIT(IFS_FS_GROUP_METADATA)|
         IFS_FS_GROUP_BIT(IFS_FS_GROUP_DEFRAG), query
 };
 __attribute__((visibility("default")))
