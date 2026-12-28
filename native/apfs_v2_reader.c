@@ -38,10 +38,7 @@
 #define APFS_INODE_CLONED UINT64_C(0x10)
 #define APFS_INODE_SPARSE UINT64_C(0x200)
 #define APFS_INODE_EVER_CLONED UINT64_C(0x400)
-typedef struct {
-    const uint8_t *key, *value;
-    uint16_t key_len, value_len;
-} Record;
+typedef IfsApfsRecord Record;
 typedef struct {
     uint64_t private_id, size, flags;
     uint32_t type,mode,owner,group;
@@ -49,6 +46,7 @@ typedef struct {
 struct IfsApfsReader {
     IfsFsHostRuntimeV2 host;
     uint8_t *catalog;
+    Record *index;
     uint64_t blocks, xid;
     uint32_t block_size, records;
     uint8_t label[256];
@@ -233,6 +231,45 @@ failure:
     release(r,chosen);release(r,item);
     return rc;
 }
+static int catalog_at(IfsApfsReader *r,unsigned i,Record *out)
+{
+    if(i>=r->records)return IFS_FS_INVALID;
+    if(r->index){*out=r->index[i];return 0;}
+    return record_at(r->catalog,r->block_size,r->records,i,0,out);
+}
+/* Root values end at the tree-info footer. External leaves end at the
+ * actual block boundary. Verify the table before taking record pointers. */
+int ifs_apfs_leaf(const uint8_t *p,Record *out,unsigned *count)
+{
+    unsigned n=LE32(p+36),flags=LE16(p+32),root=flags&1u;
+    if(!checksum_valid(p,4096)||LE32(p+24)!=(root?2u:3u)||LE32(p+28)!=14||
+       flags!=(root|2u)||LE16(p+34)||LE16(p+40)||LE16(p+42)>512||
+       !n||n>64||n*8>LE16(p+42))return IFS_FS_CORRUPT;
+    for(unsigned j=0;j<n;j++){
+        int rc=record_at(p,root?4096:4136,n,j,0,out+j);
+        if(rc||out[j].key_len<8)return IFS_FS_CORRUPT;
+    }
+    *count=n;return 0;
+}
+int ifs_apfs_snapshot(const IfsFsHostRuntimeV2 *host,const uint8_t *label,uint64_t xid,
+                      const uint8_t **pages,unsigned n,IfsApfsReader **out)
+{
+    if(!n||n>24)return IFS_FS_CORRUPT;
+    IfsApfsReader *r=host->allocate(host->context,sizeof(*r));
+    if(!r)return IFS_FS_NO_MEMORY;
+    memset(r,0,sizeof(*r));memcpy(&r->host,host,sizeof(*host));
+    r->block_size=4096;r->blocks=host->volume_bytes/4096;
+    r->xid=xid;memcpy(r->label,label,128);
+    r->index=allocate(r,n*64*sizeof(Record));
+    if(!r->index){ifs_apfs_reader_close(r);return IFS_FS_NO_MEMORY;}
+    for(unsigned i=0;i<n;i++){
+        unsigned used=0;
+        int rc=ifs_apfs_leaf(pages[i],r->index+r->records,&used);
+        if(rc){ifs_apfs_reader_close(r);return rc;}
+        r->records+=used;
+    }
+    *out=r;return 0;
+}
 static int decode_drec(const Record *record,uint64_t parent,
                        const uint8_t **name,uint32_t *name_bytes,
                        uint64_t *child)
@@ -262,7 +299,7 @@ static int inode_for(IfsApfsReader *r,uint64_t target,Inode *result)
      * accepting the first entry would make path results order-dependent. */
     for(uint32_t i=0;i<r->records;++i){
         Record record;
-        int rc=record_at(r->catalog,r->block_size,r->records,i,0,&record);
+        int rc=catalog_at(r,i,&record);
         if(rc!=IFS_FS_OK)return rc;
         if(record.key_len!=8u ||
            (LE64(record.key)&APFS_KEY_ID_MASK)!=target ||
@@ -347,7 +384,7 @@ static int locate(IfsApfsReader *r,const char *path,uint64_t *oid,
          * returning the first match would silently conceal corruption. */
         for(uint32_t i=0;i<r->records;++i){
             Record record;
-            rc=record_at(r->catalog,r->block_size,r->records,i,0,&record);
+            rc=catalog_at(r,i,&record);
             if(rc!=IFS_FS_OK)return rc;
             if(record.key_len<8u||LE64(record.key)>>60u!=APFS_KEY_DREC)
                 continue;
@@ -445,7 +482,7 @@ int ifs_apfs_reader_list(IfsApfsReader *r,const char *path,uint32_t index,
     if(directory.type!=IFS_FS_ENTRY_DIRECTORY)return IFS_FS_INVALID;
     for(uint32_t i=0;i<r->records;++i){
         Record record;
-        rc=record_at(r->catalog,r->block_size,r->records,i,0,&record);
+        rc=catalog_at(r,i,&record);
         if(rc!=IFS_FS_OK)return rc;
         if(record.key_len<8u||LE64(record.key)>>60u!=APFS_KEY_DREC)
             continue;
@@ -468,7 +505,7 @@ static int stream_extent(IfsApfsReader *r,uint32_t index,uint64_t stream,
                          IfsFsExtentV2 *out)
 {
     Record rec;
-    int rc=record_at(r->catalog,r->block_size,r->records,index,0,&rec);
+    int rc=catalog_at(r,index,&rec);
     if(rc!=IFS_FS_OK)return rc;
     if(rec.key_len<8u || LE64(rec.key)>>60u!=APFS_KEY_EXTENT ||
        (LE64(rec.key)&APFS_KEY_ID_MASK)!=stream)return IFS_FS_NOT_FOUND;
@@ -570,7 +607,7 @@ int ifs_apfs_reader_read(IfsApfsReader *r,const char *path,uint64_t offset,
         int found=0;
         for(uint32_t i=0;i<r->records;++i){
             Record rec;
-            rc=record_at(r->catalog,r->block_size,r->records,i,0,&rec);
+            rc=catalog_at(r,i,&rec);
             if(rc!=IFS_FS_OK)return rc;
             if(rec.key_len!=16u||rec.value_len!=24u||
                (LE64(rec.key)&APFS_KEY_ID_MASK)!=file.private_id||
@@ -677,6 +714,7 @@ done:
 void ifs_apfs_reader_close(IfsApfsReader *r)
 {
     if(!r)return;
+    release(r,r->index);
     release(r,r->catalog);
     release(r,r);
 }

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * Native Common V2 APFS media probe. No legacy callbacks, path or fd I/O.
- * Hosted mount and format are implemented; mounted file mutation is not.
+ * Mutations require a fully reconstructed single-volume checkpoint.
  */
 #include <infiltratr/filesystem_module_v2.h>
 #include "apfs_native.h"
@@ -35,6 +35,8 @@ typedef struct {
     ApfsAnalysis media;
     IfsApfsReader *reader;
     const IfsFsHostRuntimeV2 *h;
+    void *state,*image,*plan;
+    unsigned dirty;
 } MountedApfs;
 
 /* The native APFS state is heap allocated but an ABI handle is an opaque,
@@ -72,7 +74,7 @@ static int volume_fill(const MountedApfs *volume, IfsFsVolumeInfoV2 *info)
         info->structure_bytes < sizeof(*info))
         return IFS_FS_INVALID;
     info->variant = 1u;
-    info->max_name_bytes = 255u;
+    info->max_name_bytes = volume->state?63u:255u;
     info->block_bytes = volume->media.block_size;
     info->total_bytes = volume->media.block_count *
                         (uint64_t)volume->media.block_size;
@@ -81,6 +83,7 @@ static int volume_fill(const MountedApfs *volume, IfsFsVolumeInfoV2 *info)
     return IFS_FS_OK;
 }
 
+static int inspect(MountedApfs *v);
 static int native_mount_impl(const IfsFsHostRuntimeV2 *host, void **output,
                         IfsFsVolumeInfoV2 *info)
 {
@@ -91,11 +94,12 @@ static int native_mount_impl(const IfsFsHostRuntimeV2 *host, void **output,
         !ifs_fs_host_v2_valid(host))
         return IFS_FS_INVALID;
     *output = NULL;
-    /* APFS checkpoint/catalogue validation is a read-only V2 snapshot.
-     * Writable mounts require separately qualified CoW transaction and
-     * recovery operations, not merely an exclusive host descriptor. */
-    if (!(host->capabilities & IFS_FS_HOST_READ_ONLY))
-        return IFS_FS_ACCESS;
+    int writer=!(host->capabilities&IFS_FS_HOST_READ_ONLY);
+    if(writer&&(host->volume_bytes<(128u<<20)||host->volume_bytes>(UINT64_C(2)<<30)||
+       host->volume_bytes%4096||host->logical_sector_bytes>4096))return IFS_FS_ACCESS;
+    for(unsigned i=0;i<APFS_V2_MAX_SESSIONS;i++)
+        if(sessions[i].token&&(writer||!(sessions[i].volume->host.capabilities&IFS_FS_HOST_READ_ONLY)))
+            return IFS_FS_BUSY;
     const size_t slot=unused_session();
     if (slot==APFS_V2_MAX_SESSIONS || token_sequence==UINTPTR_MAX)
         return IFS_FS_BUSY;
@@ -110,6 +114,13 @@ static int native_mount_impl(const IfsFsHostRuntimeV2 *host, void **output,
         host->structure_bytes : sizeof(volume->host);
     memcpy(&volume->host, host, host_bytes);
     volume->host.structure_bytes = (uint32_t)host_bytes;
+    volume->h=&volume->host;
+    result=inspect(volume);
+    if(!result)goto publish;
+    if(result!=IFS_FS_UNSUPPORTED||writer){
+        host->release(host->context,volume);
+        return result==IFS_FS_UNSUPPORTED?IFS_FS_ACCESS:result;
+    }
     fs_bind_allocator(&volume->host);
     const int analysis_status =
         apfs_analyse_host_v2(host, &volume->media, error, sizeof(error));
@@ -137,6 +148,7 @@ static int native_mount_impl(const IfsFsHostRuntimeV2 *host, void **output,
         host->release(host->context, volume);
         return IFS_FS_CORRUPT;
     }
+publish:
     result = volume_fill(volume, info);
     if (result != IFS_FS_OK) {
         ifs_apfs_reader_close(volume->reader);
@@ -171,6 +183,9 @@ static int native_unmount_impl(void *handle)
     IfsFsHostRuntimeV2 host=volume->host;
     ifs_apfs_reader_close(volume->reader);
     apfs_analysis_free(&volume->media);
+    if(volume->state)host.release(host.context,volume->state);
+    if(volume->image)host.release(host.context,volume->image);
+    if(volume->plan)host.release(host.context,volume->plan);
     host.release(host.context, volume);
     return IFS_FS_OK;
 }
@@ -249,6 +264,9 @@ static int node_add(FormatNode *n,const uint8_t *key,uint16_t kl,const uint8_t *
 #include "checkpoint.h"
 #include "catalogue.h"
 #include "transaction.h"
+#include "inspect.h"
+#include "update.h"
+#include "relocate.h"
 static int format_apfs_impl(const IfsFsHostRuntimeV2 *h,uint32_t variant,
                             const char *label,uint32_t flags)
 {
@@ -335,7 +353,7 @@ static int default_format_profile(IfsFsFormatProfileV2 *p)
 {
     if(!p || p->structure_bytes<sizeof(*p))return IFS_FS_INVALID;
     *p=(IfsFsFormatProfileV2){
-        .structure_bytes=sizeof(*p),.flags=IFS_FS_FORMAT_ACCEPTS_LABEL,
+        .structure_bytes=sizeof(*p),.flags=IFS_FS_FORMAT_ACCEPTS_LABEL|IFS_FS_FORMAT_REQUIRE_CHECK,
         .format_variant=1u,.probe_variant=1u,
         .exact_block_bytes=F_BLOCK,.layout=IFS_FS_LAYOUT_MULTI_EXTENT,
         .minimum_bytes=UINT64_C(131072)*1024u,
@@ -352,7 +370,9 @@ static const IfsFsFormatProfileOpsV2 format_profile_group={
 
 static const IfsFsVolumeOpsV2 volume_ops = {
     .header = {IFS_FS_GROUP_ABI_V2, sizeof(IfsFsVolumeOpsV2),
-               IFS_FS_GROUP_VOLUME, 0u, IFS_FS_VOLUME_QUERY|IFS_FS_VOLUME_FORMAT|IFS_FS_VOLUME_LABEL_GET},
+               IFS_FS_GROUP_VOLUME, 0u, IFS_FS_VOLUME_QUERY|IFS_FS_VOLUME_FORMAT|IFS_FS_VOLUME_LABEL_GET|
+               IFS_FS_VOLUME_CHECK|IFS_FS_VOLUME_REPAIR|IFS_FS_VOLUME_SYNC},
+    .check=check_volume,.repair=recover_volume,.sync=sync_volume,
     .query = volume_query,.label=volume_label,
     .format = format_volume
 };
@@ -387,8 +407,7 @@ static int native_read(void *handle,const char *path,uint64_t offset,void *data,
     if (!enter_operation()) return IFS_FS_BUSY;
     return leave_operation(native_read_impl(handle,path,offset,data,length));
 }
-/* Hosted extent mapping uses the validated native catalogue. No relocation
- * or write capability is advertised until an APFS CoW writer is qualified. */
+/* File maps and reads share the same validated catalogue pages. */
 static int native_map(void *handle,const char *path,uint64_t first,
                       IfsFsExtentV2 *out,uint32_t capacity,uint32_t *written)
 {
@@ -401,13 +420,14 @@ static int native_map(void *handle,const char *path,uint64_t first,
 }
 static const IfsFsDefragOpsV2 defrag_ops={
     .header={IFS_FS_GROUP_ABI_V2,sizeof(defrag_ops),IFS_FS_GROUP_DEFRAG,0u,
-             IFS_FS_DEFRAG_MAP},
-    .map=native_map
+             IFS_FS_DEFRAG_ALL},
+    .map=native_map,.plan=file_plan,.execute=file_execute,.verify=file_verify,
+    .recover=recover_volume,.release_plan=file_release
 };
 static const IfsFsCoreOpsV2 core = {
     .header = { IFS_FS_GROUP_ABI_V2, sizeof(IfsFsCoreOpsV2),
-                IFS_FS_GROUP_CORE, 0, IFS_FS_CORE_PROBE | IFS_FS_CORE_MOUNT |
-                IFS_FS_CORE_STAT | IFS_FS_CORE_LIST | IFS_FS_CORE_READ },
+                IFS_FS_GROUP_CORE, 0, IFS_FS_CORE_ALL },
+    .create=create_file,.write=write_file,.truncate=truncate_file,.remove=remove_file,.rename=rename_file,
     .probe = apfs_v2_probe,
     .mount = native_mount,
     .unmount = native_unmount,
@@ -418,6 +438,7 @@ static const IfsFsCoreOpsV2 core = {
 static const IfsFsGroupHeaderV2 *query(uint32_t id, uint32_t lo, uint32_t hi) {
     if (lo > IFS_FS_GROUP_ABI_V2 || hi < IFS_FS_GROUP_ABI_V2)
         return NULL;
+    if (id == IFS_FS_GROUP_ALLOCATION) return &allocation_ops.header;
     if (id == IFS_FS_GROUP_CORE) return &core.header;
     if (id == IFS_FS_GROUP_FORMAT_PROFILE) return &format_profile_group.header;
     if (id == IFS_FS_GROUP_VOLUME) return &volume_ops.header;
@@ -430,7 +451,7 @@ static const IfsFsModuleApiV2 api = {
     (IFS_FS_PROFILE_HOSTED | IFS_FS_PROFILE_FREESTANDING | IFS_FS_PROFILE_FIRMWARE), IFS_FS_GROUP_BIT(IFS_FS_GROUP_CORE) |
         IFS_FS_GROUP_BIT(IFS_FS_GROUP_VOLUME)
         | IFS_FS_GROUP_BIT(IFS_FS_GROUP_FORMAT_PROFILE)|IFS_FS_GROUP_BIT(IFS_FS_GROUP_METADATA)|
-        IFS_FS_GROUP_BIT(IFS_FS_GROUP_DEFRAG), query
+        IFS_FS_GROUP_BIT(IFS_FS_GROUP_DEFRAG)|IFS_FS_GROUP_BIT(IFS_FS_GROUP_ALLOCATION), query
 };
 __attribute__((visibility("default")))
 const IfsFsModuleApiV2 *infiltrator_filesystem_api_v2(void) { return &api; }

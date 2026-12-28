@@ -174,9 +174,9 @@ int main(void)
         ifs_fs_group_v2(api,IFS_FS_GROUP_VOLUME);
     CHECK(core && volume && core->probe && core->mount && core->unmount &&
           core->stat && core->directory_entry && core->read &&
-          !core->write && volume->query);
+          core->write && volume->query);
     const IfsFsDefragOpsV2 *defrag=(const void *)ifs_fs_group_v2(api,IFS_FS_GROUP_DEFRAG);
-    CHECK(defrag && defrag->header.capabilities==IFS_FS_DEFRAG_MAP && defrag->map);
+    CHECK(defrag && defrag->header.capabilities==IFS_FS_DEFRAG_ALL && defrag->map);
     IfsFsExtentV2 extent={0};
     uint32_t extent_count=99u;
     CHECK(defrag->map((void *)(uintptr_t)1u,"/missing",0u,&extent,1u,&extent_count)==IFS_FS_INVALID &&
@@ -209,7 +209,7 @@ int main(void)
     CHECK(core->unmount(mounted)==IFS_FS_OK);
     CHECK(core->unmount(mounted)==IFS_FS_INVALID);
     CHECK(volume->query(mounted,&queried)==IFS_FS_INVALID);
-    CHECK(disk_hash(&media)==original_hash); /* No V2 write capability. */
+    CHECK(disk_hash(&media)==original_hash); /* Foreign read-only media must remain unchanged. */
 
     /* All mutations below are to this disposable fixture only. They retain
      * a correct Fletcher checksum, so a checksum-only validator would fail. */

@@ -81,7 +81,8 @@ int main(int argc,char **argv)
     CHECK(core->directory_entry(mount,"/",0u,&entry)==IFS_FS_END);
     CHECK(vol->format(&h,variant,"NativeAPFS",0u)==IFS_FS_BUSY);
     CHECK(core->unmount(mount)==IFS_FS_OK);
-    CHECK(core->mount(&h,&mount,&info)==IFS_FS_ACCESS && !mount);
+    CHECK(core->mount(&h,&mount,&info)==IFS_FS_OK && mount);
+    CHECK(core->unmount(mount)==IFS_FS_OK);
     puts("APFS native checkpoint, spaceman, catalogue and root PASS");
     result=0;
 done:

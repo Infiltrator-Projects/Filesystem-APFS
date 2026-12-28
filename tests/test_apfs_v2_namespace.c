@@ -217,9 +217,7 @@ int main(int argc,char **argv)
     const IfsFsCoreOpsV2 *core=(const void *)
         ifs_fs_group_v2(api,IFS_FS_GROUP_CORE);
     CHECK(core && core->header.capabilities==
-          (IFS_FS_CORE_PROBE|IFS_FS_CORE_MOUNT|IFS_FS_CORE_STAT|
-           IFS_FS_CORE_LIST|IFS_FS_CORE_READ) && !core->write &&
-          !core->create && !core->remove && !core->rename);
+          IFS_FS_CORE_ALL && core->write && core->create && core->remove && core->rename);
     Context context={0};
     IfsFsHostRuntimeV2 host={0};
     host.abi_version=IFS_FS_HOST_ABI_V2;

@@ -18,4 +18,12 @@ int ifs_apfs_reader_read(IfsApfsReader *reader, const char *path, uint64_t offse
                          void *data, uint32_t bytes);
 int ifs_apfs_reader_map(IfsApfsReader *,const char *,uint64_t,
                         IfsFsExtentV2 *,uint32_t,uint32_t *);
+/* A checkpoint owns its leaf pages for the lifetime of the reader. */
+typedef struct {
+    const uint8_t *key,*value;
+    uint16_t key_len,value_len;
+} IfsApfsRecord;
+int ifs_apfs_leaf(const uint8_t *,IfsApfsRecord *,unsigned *);
+int ifs_apfs_snapshot(const IfsFsHostRuntimeV2 *,const uint8_t *,uint64_t,
+                      const uint8_t **,unsigned,IfsApfsReader **);
 #endif
