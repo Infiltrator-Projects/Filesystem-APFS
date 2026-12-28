@@ -83,6 +83,7 @@ static void inode(Item *r,uint64_t id,uint64_t stream,uint16_t mode)
     put32(r->value+72u,123456u);put32(r->value+76u,654321u);
     put16(r->value+80u,mode);
 }
+static int hashed;
 static void drec(Item *r,uint64_t parent,const char *name,uint64_t child,
                  uint16_t flags)
 {
@@ -90,8 +91,17 @@ static void drec(Item *r,uint64_t parent,const char *name,uint64_t child,
     uint16_t n=(uint16_t)(strlen(name)+1u);
     r->key_n=(uint16_t)(10u+n);r->value_n=18u;
     put64(r->key,HEADER(parent,9u));
-    put16(r->key+8u,n);
-    memcpy(r->key+10u,name,n);
+    if(hashed){
+        name=parent==2u?"B\xC3\x96\xC3\x96T":"Stra\xC3\x9F""e.BIN";
+        n=(uint16_t)(strlen(name)+1);
+        r->key_n=(uint16_t)(12u+n);
+        uint32_t hash=parent==2u?0x6f88ac00u:0xac417c00u;
+        if(hashed==2&&parent==3u)hash^=0x400u;
+        put32(r->key+8u,hash|n);memcpy(r->key+12u,name,n);
+    }else{
+        put16(r->key+8u,n);
+        memcpy(r->key+10u,name,n);
+    }
     put64(r->value,child);put16(r->value+16u,flags);
 }
 static const char payload[]="APFS Common V2 kernel image: verified";
@@ -131,6 +141,7 @@ static int make_image(int duplicate_name,int duplicate_inode,int extent_case)
     uint8_t *v=disk+10u*BLOCK;
     object(v,100u,13u,0u);
     memcpy(v+32u,"APSB",4u);
+    if(hashed){put64(v+40u,2u);put64(v+56u,1u);}
     put64(v+128u,11u);put64(v+136u,300u);
     put64(v+264u,1u);memcpy(v+704u,"Caf\xC3\xA9",5u);seal(v);
     Item entries[8]={0};
@@ -229,6 +240,20 @@ int main(int argc,char **argv)
     host.context=&context;
     host.read_at=read_at;host.allocate=alloc;host.release=release;
     CHECK(ifs_fs_host_v2_valid(&host));
+    /* These hashes were computed over decomposed, folded UTF-32LE.
+     * Re-sealing a node after a hash change must not hide a bad key. */
+    for(hashed=1;hashed<=2;hashed++){
+        CHECK(make_image(0,0,0)==0);
+        void *vol=NULL;
+        IfsFsVolumeInfoV2 m={.structure_bytes=sizeof(m)};
+        CHECK(core->mount(&host,&vol,&m)==IFS_FS_OK);
+        char buf[sizeof(payload)-1];
+        int rc=core->read(vol,"/bo\xCC\x88o\xCC\x88t/STRASSE.bin",0,buf,sizeof(buf));
+        if(hashed==1)CHECK(!rc&&!memcmp(buf,payload,sizeof(buf)));
+        else CHECK(rc==IFS_FS_CORRUPT);
+        CHECK(core->unmount(vol)==IFS_FS_OK);
+    }
+    hashed=0;
     /* Shared native catalogue implementation: real logical extent paging,
      * EOF clipping, and rejection of overlapping logical/physical ranges. */
     for(int mode=1;mode<=3;++mode) {
