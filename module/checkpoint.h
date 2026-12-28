@@ -105,7 +105,7 @@ static int push_leaf(Tree *t)
     int rc=node_add(r,d+56+l->toc,len,value,8);if(rc)return rc;
     if(l->maxkey>r->maxkey)r->maxkey=l->maxkey;
     if(l->maxval>r->maxval)r->maxval=l->maxval;
-    for(unsigned j=B;j>B-l->values;j--)d[j-1]=d[j-41];
+    for(unsigned j=B;j>(unsigned)B-l->values;j--)d[j-1]=d[j-41];
     memset(d+B-l->values-40,0,40);
     f64(d+8,oid);f32(d+24,t->storage|3u);f16(d+32,2);
     f32(d+36,l->count);f16(d+44,l->keys);
