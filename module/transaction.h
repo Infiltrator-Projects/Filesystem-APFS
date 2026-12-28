@@ -2,16 +2,22 @@
 static int prepare(State *s,Image *m)
 {
     memset(m,0,sizeof(*m));generation(s);
+    m->capacity=capacity(s);
+    m->addr=m->storage;
+    m->bytes=(uint8_t (*)[B])(m->addr+m->capacity);
+    m->maps=m->bytes+m->capacity;
+    m->poolmap=(uint8_t *)(m->maps+s->chunks);
+    memset(m->maps,0,(size_t)(s->chunks+s->ipmaps)*B);
     int rc=catalogue(s,m);if(rc)return rc;
     const unsigned total=s->end,chunks=s->chunks,co=s->co,ib=s->ib,ip=s->ip;
-    const unsigned ipblocks=3u*(chunks+1),cib=s->cib,data_blocks=data_slots(total);
+    const unsigned ipblocks=3u*(chunks+s->cibs),cib=s->cib,data_blocks=data_slots(total);
     unsigned volume_blocks=m->meta-3+m->live;
     for(unsigned b=0;b<s->first;b++){
         if(b>=F_DATA+data_blocks&&b<ib&&(b<co||b>=co+m->meta))continue;
         rc=claim(m,b);if(rc)return rc;
     }
     s->free=total-m->live;
-    uint8_t raw[B],value[16],key[16],poolmap[B]={0};
+    uint8_t raw[B],value[16],key[16],*poolmap=m->poolmap;
     FormatNode *node=&m->root;
 #define WRITE(at,obj) do{rc=put(m,s,(at),raw,(obj));if(rc)return rc;}while(0)
 #define NODE(at) do{rc=put_node(m,s,node,(at));if(rc)return rc;}while(0)
@@ -23,33 +29,59 @@ static int prepare(State *s,Image *m)
     node_begin(node,F_MAINQ,F_EPH,9u,12u,16u,8u);NODE(s->data+3u);
     fmt_object(raw,F_SM,F_EPH|5u,0u);
     f32(raw+32,F_BLOCK);f32(raw+36,F_CHUNK);f32(raw+40,126u);f32(raw+44,507u);
-    f64(raw+48,total);f64(raw+56,chunks);f32(raw+64,1u);
-    f64(raw+72,s->free);f32(raw+80,384u);f32(raw+128,392u);
-    f32(raw+148,16u);f64(raw+152,ipblocks);f32(raw+160,1u);
-    f32(raw+164,16u);f64(raw+168,ib);f64(raw+176,ip);
-    f64(raw+208,F_IPQ);f16(raw+224,1u);
-    f64(raw+248,F_MAINQ);f16(raw+264,total<262144?1u+(total-1u)/4544u:116u+(total-261281u)/2272u);
-    f16(raw+320,s->bank?0u:1u);f16(raw+322,15u);f32(raw+324,336u);
-    f32(raw+328,344u);f32(raw+332,352u);f64(raw+336,s->xid);f16(raw+344,s->bank);
-    for(unsigned i=0;i<16u;++i)f16(raw+352u+2u*i,i==s->bank||i==15u?0xffffu:i+1u+(s->bank&&i==0u));
-    f64(raw+384,cib);WRITE(s->data+1u,1);
-    fmt_object(raw,cib,F_PHYS|7u,0u);f32(raw+36,chunks);
-    unsigned offset=cib-ip;
-    poolmap[offset/8]|=(uint8_t)(1u<<(offset%8));
-    for(unsigned i=0;i<chunks;i++){
-        uint8_t *c=raw+40u+32u*i;
-        unsigned count=total-i*F_CHUNK,used=0;
-        if(count>F_CHUNK)count=F_CHUNK;
-        for(unsigned k=0;k<count;k++)used+=(m->maps[i][k/8]>>(k%8))&1u;
-        f64(c,s->xid);f64(c+8,(uint64_t)i*F_CHUNK);f32(c+16,count);f32(c+20,count-used);
-        if(used){
-            unsigned at=s->pool+i;
-            f64(c+24,at);poolmap[(at-ip)/8]|=(uint8_t)(1u<<((at-ip)%8));
-            rc=put(m,s,at,m->maps[i],0);if(rc)return rc;
-        }
+    const unsigned maps=s->ipmaps,slots=16*maps,used_start=s->bank*maps;
+    const unsigned index_off=336+8*maps,link_off=next_off(maps),addr=address_off(maps);
+    if(addr+s->cibs*8>B)return IFS_FS_NO_SPACE;
+    f64(raw+48,total);f64(raw+56,chunks);f32(raw+64,s->cibs);
+    f64(raw+72,s->free);f32(raw+80,addr);f32(raw+128,addr+8*s->cibs);
+    f32(raw+148,16u);f64(raw+152,ipblocks);f32(raw+160,maps);
+    f32(raw+164,slots);f64(raw+168,ib);f64(raw+176,ip);
+    unsigned iq=3u*(chunks+751u)/1127u-1u;
+    unsigned fq=total<262144u?1u+(total-1u)/4544u:
+                total<1048576u?116u+(total-261281u)/2272u:512u;
+    if(fq==2)fq=3;
+    f64(raw+208,F_IPQ);f16(raw+224,iq==2?3:iq);
+    f64(raw+248,F_MAINQ);f16(raw+264,fq);
+    f16(raw+320,s->bank?0u:maps);f16(raw+322,slots-1);f32(raw+324,336u);
+    f32(raw+328,index_off);f32(raw+332,link_off);
+    for(unsigned i=0;i<maps;i++){
+        f64(raw+336+8*i,s->xid);f16(raw+index_off+2*i,used_start+i);
     }
-    WRITE(cib,1);
-    rc=put(m,s,ib+s->bank,poolmap,0);if(rc)return rc;
+    for(unsigned i=0;i<slots;i++){
+        unsigned next=i+1;
+        if(next==used_start)next+=maps;
+        if((i>=used_start&&i<used_start+maps)||next==slots)next=0xffffu;
+        f16(raw+link_off+2*i,next);
+    }
+    for(unsigned j=0;j<s->cibs;j++)f64(raw+addr+8*j,cib+j);
+    WRITE(s->data+1u,1);
+    for(unsigned j=0;j<s->cibs;j++){
+        unsigned first=j*CIB_ENTRIES,n=chunks-first;
+        if(n>CIB_ENTRIES)n=CIB_ENTRIES;
+        fmt_object(raw,cib+j,F_PHYS|7u,0u);f32(raw+32,j);f32(raw+36,n);
+        unsigned offset=cib+j-ip;
+        poolmap[offset/8]|=(uint8_t)(1u<<(offset%8));
+        for(unsigned k=0;k<n;k++){
+            unsigned i=first+k;
+            uint8_t *c=raw+40u+32u*k;
+            unsigned count=total-i*F_CHUNK,used=0;
+            if(count>F_CHUNK)count=F_CHUNK;
+            for(unsigned l=0;l<(count+7)/8;l++){
+                unsigned x=m->maps[i][l];
+                while(x){x&=x-1;++used;}
+            }
+            f64(c,s->xid);f64(c+8,(uint64_t)i*F_CHUNK);f32(c+16,count);f32(c+20,count-used);
+            if(used){
+                unsigned at=s->pool+i;
+                f64(c+24,at);poolmap[(at-ip)/8]|=(uint8_t)(1u<<((at-ip)%8));
+                rc=put(m,s,at,m->maps[i],0);if(rc)return rc;
+            }
+        }
+        WRITE(cib+j,1);
+    }
+    for(unsigned j=0;j<maps;j++){
+        rc=put(m,s,ib+used_start+j,poolmap+j*B,0);if(rc)return rc;
+    }
     /* Both object maps, including their fixed-size B-tree root records. */
     for(unsigned i=0;i<2u;++i) {
         uint32_t omap=i?co+3u:co,tree=omap+1u;
@@ -97,7 +129,9 @@ static int prepare(State *s,Image *m)
     f32(raw+128,s->desc+1);f32(raw+132,s->data-F_DATA+4);
     f32(raw+136,s->desc-1);f32(raw+144,s->data-F_DATA);f32(raw+140,2u);f32(raw+148,4u);
     f64(raw+152,F_SM);f64(raw+160,co);f64(raw+168,F_REAPER);
-    f32(raw+180,(total+131071u)/131072u);f64(raw+184,F_VOL);f64(raw+1312,UINT64_C(0x800040001));
+    unsigned maxvols=1+(total-1)/131072u;
+    f32(raw+180,maxvols>100?100:maxvols);f64(raw+184,F_VOL);
+    f64(raw+1312,((uint64_t)(total<F_CHUNK?fq:8)<<32)|UINT64_C(0x40001));
     f64(raw+16,s->xid);f64(raw,fletcher64(raw,B));memcpy(m->nx,raw,B);
 #undef WRITE
 #undef NODE

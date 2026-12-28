@@ -53,7 +53,7 @@ static int recover_impl(Volume *v,uint32_t flags,uint64_t *count)
     if(!v->state||(v->h->capabilities&IFS_FS_HOST_READ_ONLY))return IFS_FS_ACCESS;
     if(v->plan||v->dirty==2)return IFS_FS_BUSY;
     if(!v->dirty)return 0;
-    State *s=reserve(v,sizeof(*s));Image *m=reserve(v,sizeof(*m));
+    State *s=reserve(v,sizeof(*s));Image *m=new_image(v);
     unsigned dirty=0;
     int rc=s&&m?validate_image(v,s,m,&dirty):IFS_FS_NO_MEMORY;
     if(!rc&&(!dirty||memcmp(m->nx,((Image *)v->image)->nx,B)))rc=IFS_FS_CORRUPT;
@@ -117,7 +117,7 @@ static int remove_impl(Volume *v,const char *path)
 }
 /* A candidate span may intersect several files or previous plan
  * reservations. Advance past the entire conflict and check again. */
-typedef struct {unsigned file,start,count,gap,size,move;} Move;
+typedef struct {unsigned file,start,count,gap;uint64_t size;unsigned move;} Move;
 typedef struct {uintptr_t id;unsigned done,n;Move move[FILES];} Plan;
 static unsigned overlap(unsigned b,unsigned n,unsigned a,unsigned len)
 {return n&&len&&b<a+len&&a<b+n?a+len:0;}
@@ -160,12 +160,12 @@ static int subrange(const State *before,State *s,const File *f,File *next,unsign
     return at<end?IFS_FS_CORRUPT:0;
 }
 static int replace(Volume *v,unsigned i,uint64_t at,const uint8_t *src,
-                   unsigned n,unsigned dest,unsigned size)
+                   unsigned n,unsigned dest,uint64_t size)
 {
     const State *before=v->state;const File *old=before->file+i;
     unsigned total=blocks(size);
     unsigned first=dest?0:(unsigned)((at>old->size?old->size:at)/B);
-    unsigned end=dest?total:blocks((unsigned)(at+n));
+    unsigned end=dest?total:blocks(at+n);
     if(size<old->size)first=end=total;
     if(end>total||first>end)return IFS_FS_INVALID;
     unsigned count=end-first,start=dest?dest:count?choose(before,NULL,count):0;
@@ -187,7 +187,8 @@ static int replace(Volume *v,unsigned i,uint64_t at,const uint8_t *src,
     if(!rc&&total>end)rc=subrange(before,s,old,f,end,total);
     uint8_t page[B];
     for(unsigned j=0;!rc&&j<count;j++){
-        unsigned logical=first+j,lo=logical*B,hi=lo+B;
+        unsigned logical=first+j;
+        uint64_t lo=(uint64_t)logical*B,hi=lo+B;
         if(lo<old->size&&(lo<at||hi>at+n)){
             unsigned b=ptr_at(before,old,logical);
             if(!b){rc=IFS_FS_CORRUPT;break;}
@@ -214,7 +215,7 @@ static int change_data(Volume *v,const char *path,uint64_t at,const void *src,un
     File *f=s->file+i;
     if(f->directory)return IFS_FS_INVALID;
     if((!resize&&!n)||(resize&&at==f->size))return 0;
-    unsigned size=resize||at+n>f->size?(unsigned)(at+n):f->size;
+    uint64_t size=resize||at+n>f->size?at+n:f->size;
     return replace(v,(unsigned)i,at,src,n,0,size);
 }
 static int sync_impl(Volume *v)

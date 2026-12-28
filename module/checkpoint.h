@@ -6,18 +6,20 @@
 /* The existing checkpoint banks each have 48 physical blocks. A catalogue
  * leaf has a 512-byte table of 8-byte entries. Size the decode workspace
  * from these bounds; the trees themselves decide whether an edit fits. */
-enum { B=4096, NAME_LIMIT=255, MAX_NODES=48, MAX_BLOCKS=MAX_NODES+26,
+enum { B=4096, NAME_LIMIT=255, MAX_NODES=48, CIB_ENTRIES=(B-40)/32,
        MAX_LEAVES=24, RECORDS=MAX_LEAVES*(512/8),
        FILES=MAX_LEAVES*(B-56-512)/(8+104+8+11+18+8)+1 };
 typedef struct {unsigned at,n;} Run;
 typedef struct {
     char name[NAME_LIMIT+1];
-    unsigned len,size,count,oid;
+    unsigned len,count,oid;
+    uint64_t size;
     uint64_t stamp;
     unsigned base,parent,directory;
 } File;
 typedef struct {
     unsigned end,chunks,first,ib,ip,bank,co,desc,data,cib,pool,free,next;
+    unsigned cibs,ipmaps;
     uint64_t xid,created;
     uint8_t uuid[32],label[128];
     unsigned used;
@@ -25,12 +27,13 @@ typedef struct {
     File file[FILES];
 } State;
 typedef struct {
-    uint8_t bytes[MAX_BLOCKS][B],maps[16][B],nx[B];
-    unsigned addr[MAX_BLOCKS],n,meta,live,owners,leaves,dirs;
+    uint8_t (*bytes)[B],(*maps)[B],nx[B],*poolmap;
+    unsigned *addr,capacity,n,meta,live,owners,leaves,dirs;
     FormatNode root,leaf;
+    unsigned storage[];
 } Image;
 typedef MountedApfs Volume;
-static unsigned blocks(unsigned n){return (n+B-1)/B;}
+static unsigned blocks(uint64_t n){return (unsigned)((n+B-1)/B);}
 static void *reserve(const Volume *v,size_t n){return v->h->allocate(v->h->context,n);}
 static void release(const Volume *v,void *p){if(p)v->h->release(v->h->context,p);}
 static int barrier(const Volume *v){return v->h->flush(v->h->context)?IFS_FS_IO_ERROR:0;}
@@ -49,6 +52,8 @@ static int page_io(const Volume *v,unsigned b,const uint8_t *p,int verify)
 }
 static unsigned data_slots(unsigned total)
 {
+    if(total<13633u)return 16u+36u*((total-1u)/4544u);
+    if(total>=1048576u)return 2848u;
     if(total<36353u)return 160u+36u*((total-13633u)/4544u);
     if(total<131777u)return 308u+4u*((total-36353u)/4544u);
     if(total<262144u)return 648u+4u*((total-131777u)/4544u);
@@ -57,16 +62,56 @@ static unsigned data_slots(unsigned total)
 static void generation(State *s)
 {
     s->bank=(unsigned)((s->xid-1)&1);
-    s->chunks=(s->end+F_CHUNK-1)/F_CHUNK;
+    s->chunks=1+(s->end-1)/F_CHUNK;
+    s->cibs=1+(s->chunks-1)/CIB_ENTRIES;
+    s->ipmaps=1+(3*(s->chunks+s->cibs)-1)/F_CHUNK;
     unsigned start=F_DATA+data_slots(s->end);
     s->co=start+MAX_NODES*s->bank;s->ib=start+MAX_NODES*2;
-    s->ip=s->ib+16;s->first=s->ip+3*(s->chunks+1);
+    s->ip=s->ib+16*s->ipmaps;s->first=s->ip+3*(s->chunks+s->cibs);
     s->desc=1+2*s->bank;s->data=F_DATA+4*s->bank;
-    s->pool=s->ip+(s->chunks+1)*s->bank;s->cib=s->pool+s->chunks;
+    s->pool=s->ip+(s->chunks+s->cibs)*s->bank;s->cib=s->pool+s->chunks;
+}
+/* Size the ring and CIB address array from the number of internal pool
+ * bitmap blocks. Each array begins on an eight-byte boundary. */
+static unsigned next_off(unsigned n){return (336u+10u*n+7u)&~7u;}
+static unsigned address_off(unsigned n){return next_off(n)+32u*n;}
+static unsigned max_cibs(void)
+{
+    unsigned c=1;
+    for(;;c++){
+        unsigned n=1+(3u*(c+1)*(CIB_ENTRIES+1)-1)/F_CHUNK;
+        if(address_off(n)+8u*(c+1)>B)return c;
+    }
+}
+static uint64_t largest_container(void)
+{return (uint64_t)max_cibs()*CIB_ENTRIES*F_CHUNK*B;}
+static int geometry_ok(uint64_t bytes)
+{
+    if(bytes%B||bytes>largest_container()||bytes<(uint64_t)B*F_DATA)return 0;
+    unsigned total=(unsigned)(bytes/B);
+    unsigned chunks=1+(total-1)/F_CHUNK,cibs=1+(chunks-1)/CIB_ENTRIES;
+    unsigned maps=1+(3*(chunks+cibs)-1)/F_CHUNK;
+    return total>F_DATA+data_slots(total)+MAX_NODES*2+16*maps+3*(chunks+cibs);
+}
+static uint64_t smallest_container(void)
+{
+    uint64_t n=F_DATA*B;
+    while(!geometry_ok(n))n+=B;
+    return n;
+}
+static unsigned capacity(const State *s)
+{return MAX_NODES+8+s->chunks+s->cibs+s->ipmaps;}
+static Image *new_image(const Volume *v)
+{
+    unsigned count=(unsigned)(v->h->volume_bytes/B);
+    unsigned chunks=1+(count-1)/F_CHUNK,cibs=1+(chunks-1)/CIB_ENTRIES;
+    unsigned maps=1+(3*(chunks+cibs)-1)/F_CHUNK;
+    size_t n=MAX_NODES+8+chunks+cibs+maps;
+    return reserve(v,sizeof(Image)+n*(B+sizeof(unsigned))+(size_t)(maps+chunks)*B);
 }
 static int put(Image *m,const State *s,unsigned at,const uint8_t *p,int object)
 {
-    if(m->n>=MAX_BLOCKS||at>=s->end)return IFS_FS_NO_SPACE;
+    if(m->n>=m->capacity||at>=s->end)return IFS_FS_NO_SPACE;
     uint8_t *d=m->bytes[m->n];memcpy(d,p,B);
     if(object){f64(d+16,s->xid);f64(d,fletcher64(d,B));}
     m->addr[m->n++]=at;

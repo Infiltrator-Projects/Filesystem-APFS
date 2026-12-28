@@ -69,7 +69,7 @@ static int decode_leaf(State *s,const uint8_t *page)
             File *f=s->file+i;
             f->parent=infiltratr_load_le32(p);f->directory=dir;
             f->len=len-1;memcpy(f->name,p+off,f->len);f->oid=(unsigned)oid;
-            f->stamp=infiltratr_load_le64(p+24);f->size=dir?0:infiltratr_load_le32(p+104+pad);
+            f->stamp=infiltratr_load_le64(p+24);f->size=dir?0:infiltratr_load_le64(p+104+pad);
         }else if(kind==8){
             if(r->key_len!=16||r->value_len!=24)return IFS_FS_CORRUPT;
             unsigned i=0;while(i<FILES&&s->file[i].oid!=oid)i++;
@@ -143,9 +143,8 @@ static int validate_image(Volume *v,State *s,Image *m,unsigned *dirty)
 }
 static int inspect(Volume *v)
 {
-    if(v->h->volume_bytes<(128u<<20)||v->h->volume_bytes>(UINT64_C(2)<<30)||
-       v->h->volume_bytes%B||v->h->logical_sector_bytes>B)return IFS_FS_UNSUPPORTED;
-    State *s=reserve(v,sizeof(*s));Image *m=reserve(v,sizeof(*m));
+    if(!geometry_ok(v->h->volume_bytes)||v->h->logical_sector_bytes>B)return IFS_FS_UNSUPPORTED;
+    State *s=reserve(v,sizeof(*s));Image *m=new_image(v);
     IfsApfsReader *reader=NULL;
     int rc=s&&m?validate_image(v,s,m,&v->dirty):IFS_FS_NO_MEMORY;
     if(!rc)rc=view(v,s,m,&reader);
@@ -156,7 +155,7 @@ static int commit_state(Volume *v,State *s)
 {
     if(s->xid>=UINT64_MAX-2)return IFS_FS_NO_SPACE;
     s->xid++;
-    Image *m=reserve(v,sizeof(*m));if(!m)return IFS_FS_NO_MEMORY;
+    Image *m=new_image(v);if(!m)return IFS_FS_NO_MEMORY;
     IfsApfsReader *reader=NULL;
     int rc=prepare(s,m);
     if(!rc)rc=view(v,s,m,&reader);

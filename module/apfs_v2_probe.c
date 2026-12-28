@@ -84,6 +84,7 @@ static int volume_fill(const MountedApfs *volume, IfsFsVolumeInfoV2 *info)
 }
 
 static int inspect(MountedApfs *v);
+static int geometry_ok(uint64_t bytes);
 static int native_mount_impl(const IfsFsHostRuntimeV2 *host, void **output,
                         IfsFsVolumeInfoV2 *info)
 {
@@ -95,8 +96,7 @@ static int native_mount_impl(const IfsFsHostRuntimeV2 *host, void **output,
         return IFS_FS_INVALID;
     *output = NULL;
     int writer=!(host->capabilities&IFS_FS_HOST_READ_ONLY);
-    if(writer&&(host->volume_bytes<(128u<<20)||host->volume_bytes>(UINT64_C(2)<<30)||
-       host->volume_bytes%4096||host->logical_sector_bytes>4096))return IFS_FS_ACCESS;
+    if(writer&&(!geometry_ok(host->volume_bytes)||host->logical_sector_bytes>4096))return IFS_FS_ACCESS;
     for(unsigned i=0;i<APFS_V2_MAX_SESSIONS;i++)
         if(sessions[i].token&&(writer||!(sessions[i].volume->host.capabilities&IFS_FS_HOST_READ_ONLY)))
             return IFS_FS_BUSY;
@@ -275,8 +275,7 @@ static int format_apfs_impl(const IfsFsHostRuntimeV2 *h,uint32_t variant,
        !(h->capabilities&IFS_FS_HOST_EXCLUSIVE) ||
        !(h->capabilities&IFS_FS_HOST_DURABLE))return IFS_FS_ACCESS;
     if(variant!=1u || flags || h->logical_sector_bytes>F_BLOCK ||
-       h->volume_bytes%F_BLOCK || h->volume_bytes<128ull*1024u*1024u ||
-       h->volume_bytes>2048ull*1024u*1024u)return IFS_FS_UNSUPPORTED;
+       !geometry_ok(h->volume_bytes))return IFS_FS_UNSUPPORTED;
     for(unsigned i=0;i<APFS_V2_MAX_SESSIONS;++i)
         if(sessions[i].token)return IFS_FS_BUSY;
     if(!label || !*label)label="Untitled";
@@ -290,7 +289,7 @@ static int format_apfs_impl(const IfsFsHostRuntimeV2 *h,uint32_t variant,
     s->xid=1;s->next=16;s->created=now(v);
     memcpy(s->label,label,strlen(label));
     int rc=ifs_fs_host_random_bytes_v2(h,s->uuid,sizeof(s->uuid));
-    Image *m=reserve(v,sizeof(*m));if(!m)rc=IFS_FS_NO_MEMORY;
+    Image *m=new_image(v);if(!m)rc=IFS_FS_NO_MEMORY;
     if(!rc){
         for(unsigned i=0;i<2;i++){
             s->uuid[i*16+6]=(s->uuid[i*16+6]&15u)|64u;
@@ -356,9 +355,9 @@ static int default_format_profile(IfsFsFormatProfileV2 *p)
         .structure_bytes=sizeof(*p),.flags=IFS_FS_FORMAT_ACCEPTS_LABEL|IFS_FS_FORMAT_REQUIRE_CHECK,
         .format_variant=1u,.probe_variant=1u,
         .exact_block_bytes=F_BLOCK,.layout=IFS_FS_LAYOUT_MULTI_EXTENT,
-        .minimum_bytes=UINT64_C(131072)*1024u,
+        .minimum_bytes=smallest_container(),
         .recommended_bytes=UINT64_C(128)*1024u*1024u,
-        .maximum_bytes=UINT64_C(2048)*1024u*1024u
+        .maximum_bytes=largest_container()
     };
     return IFS_FS_OK;
 }

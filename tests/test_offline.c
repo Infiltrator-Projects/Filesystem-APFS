@@ -201,6 +201,27 @@ int main(int argc,char **argv)
     printf("APFS directories, 255-byte names, 65 MiB file, %u extents and remount PASS\n",found);
     CHECK(!core->unmount(mount));
     printf("APFS paired checkpoint format and ownership validation sector %u PASS\n",m.sector);
+    /* Sparse fixtures exercise a smaller container, the former capacity
+     * ceiling, the four-GiB free queue rule and the second CIB. */
+    char extra[4096];
+    CHECK(snprintf(extra,sizeof(extra),"%s.wide",argv[2])<(int)sizeof(extra));
+    CHECK(!close(m.fd));
+    m.fd=open(extra,O_CREAT|O_EXCL|O_NOFOLLOW|O_RDWR,0600);
+    CHECK(m.fd>=0);
+    const unsigned sizes[]={16,2049,4096,16384};
+    for(unsigned j=0;j<sizeof(sizes)/sizeof(*sizes);j++){
+        m.bytes=h.volume_bytes=ro.volume_bytes=(uint64_t)sizes[j]<<20;
+        CHECK(!ftruncate(m.fd,(off_t)m.bytes));
+        CHECK(!vol->format(&h,1,"TEST",0));
+        CHECK(!core->mount(&h,&mount,&info));
+        CHECK(!core->create(mount,"/geometry",IFS_FS_ENTRY_FILE));
+        CHECK(!core->write(mount,"/geometry",0,"APFS",4));
+        CHECK(!core->unmount(mount));
+        CHECK(!core->mount(&ro,&mount,&info));
+        CHECK(!core->read(mount,"/geometry",0,got,4)&&!memcmp(got,"APFS",4));
+        CHECK(!core->unmount(mount));
+        printf("APFS sector %u %u MiB checkpoint round trip PASS\n",m.sector,sizes[j]);
+    }
     result=0;
 done:
     close(m.fd);dlclose(lib);return result;
