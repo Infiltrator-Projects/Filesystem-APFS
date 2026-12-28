@@ -216,9 +216,22 @@ int main(int argc,char **argv)
         CHECK(!core->mount(&h,&mount,&info));
         CHECK(!core->create(mount,"/geometry",IFS_FS_ENTRY_FILE));
         CHECK(!core->write(mount,"/geometry",0,"APFS",4));
+        if(m.sector==4096&&sizes[j]==16384){
+            const uint64_t edge=UINT64_C(1)<<32;
+            CHECK(!core->write(mount,"/geometry",edge-2,"WIDE",4));
+            CHECK(!core->unmount(mount));
+            CHECK(!core->mount(&h,&mount,&info));
+            CHECK(!core->read(mount,"/geometry",edge-4,got,6)&&!memcmp(got,"\0\0WIDE",6));
+            CHECK(!core->write(mount,"/geometry",edge+1,"R",1));
+        }
         CHECK(!core->unmount(mount));
         CHECK(!core->mount(&ro,&mount,&info));
         CHECK(!core->read(mount,"/geometry",0,got,4)&&!memcmp(got,"APFS",4));
+        if(m.sector==4096&&sizes[j]==16384){
+            CHECK(!core->read(mount,"/geometry",(UINT64_C(1)<<32)-2,got,4));
+            CHECK(!memcmp(got,"WIDR",4));
+            puts("APFS 64-bit length and write across 4 GiB PASS");
+        }
         CHECK(!core->unmount(mount));
         printf("APFS sector %u %u MiB checkpoint round trip PASS\n",m.sector,sizes[j]);
     }
