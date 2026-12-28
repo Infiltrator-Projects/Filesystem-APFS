@@ -5,15 +5,35 @@ static int writable(const Volume *v)
     if((v->h->capabilities&IFS_FS_HOST_READ_ONLY)||!v->state)return IFS_FS_ACCESS;
     return (v->dirty||v->plan)?IFS_FS_BUSY:0;
 }
-static int lookup(const State *s,const char *path,unsigned *len)
+/* Resolve a final component in its parent. Missing ancestors never give
+ * permission to create a name in the root. */
+static int find_path(const State *s,const char *path,unsigned *len,
+                     const char **leaf,unsigned *parent)
 {
     if(!path||*path!='/')return -2;
-    unsigned n=0;while(n<=NAME_LIMIT&&path[n+1])n++;
-    if(!legal(path+1,n))return -2;
-    *len=n;
-    for(unsigned j=0;j<FILES;j++)if(s->file[j].len==n&&
-        !memcmp((const uint8_t *)s->file[j].name,(const uint8_t *)path+1,n))return (int)j;
-    return -1;
+    const char *p=path+1;
+    *parent=2;
+    for(;;){
+        unsigned n=0;
+        while(n<=NAME_LIMIT&&p[n]&&p[n]!='/')n++;
+        if(!legal(p,n))return -2;
+        int found=-1;
+        for(unsigned j=0;j<FILES;j++)
+            if(s->file[j].parent==*parent&&s->file[j].len==n&&
+               !memcmp(s->file[j].name,p,n)){
+                if(found>=0)return -2;
+                found=(int)j;
+            }
+        if(!p[n]){*leaf=p;*len=n;return found;}
+        if(found<0||!s->file[found].directory)return -3;
+        *parent=s->file[found].oid;
+        p+=n+1;
+    }
+}
+static int lookup(const State *s,const char *path,unsigned *len)
+{
+    unsigned parent;const char *leaf;
+    return find_path(s,path,len,&leaf,&parent);
 }
 static State *clone_state(const Volume *v)
 {
@@ -48,15 +68,26 @@ static int recover_impl(Volume *v,uint32_t flags,uint64_t *count)
 static int change_entry(Volume *v,const char *src,const char *dest,uint32_t type)
 {
     int rc=writable(v);if(rc)return rc;
-    if(type!=IFS_FS_ENTRY_FILE)return IFS_FS_UNSUPPORTED;
-    const State *s=v->state;unsigned n=0;
-    int i=lookup(s,src,&n);if(i==-2)return IFS_FS_INVALID;
+    if(type!=IFS_FS_ENTRY_FILE&&type!=IFS_FS_ENTRY_DIRECTORY)return IFS_FS_UNSUPPORTED;
+    const State *s=v->state;unsigned n=0,parent=0;const char *leaf=NULL;
+    int i=find_path(s,src,&n,&leaf,&parent);
+    if(i==-2)return IFS_FS_INVALID;
+    if(i==-3)return IFS_FS_NOT_FOUND;
     if(dest){
         if(i<0)return IFS_FS_NOT_FOUND;
-        int other=lookup(s,dest,&n);
+        int other=find_path(s,dest,&n,&leaf,&parent);
         if(other==-2)return IFS_FS_INVALID;
+        if(other==-3)return IFS_FS_NOT_FOUND;
         if(other>=0&&other!=i)return IFS_FS_EXISTS;
         if(other==i)return 0;
+        unsigned p=parent;
+        for(unsigned steps=0;p!=2;steps++){
+            if(p==s->file[i].oid)return IFS_FS_INVALID;
+            if(steps>=FILES)return IFS_FS_CORRUPT;
+            unsigned j=0;while(j<FILES&&s->file[j].oid!=p)j++;
+            if(j==FILES||!s->file[j].directory)return IFS_FS_CORRUPT;
+            p=s->file[j].parent;
+        }
     }else{
         if(i>=0)return IFS_FS_EXISTS;
         for(i=0;i<FILES&&s->file[i].len;i++){}
@@ -67,9 +98,10 @@ static int change_entry(Volume *v,const char *src,const char *dest,uint32_t type
     if(!dest){
         if(next->next==UINT32_MAX){release(v,next);return IFS_FS_NO_SPACE;}
         f->stamp=now(v);f->oid=next->next++;
+        f->directory=type==IFS_FS_ENTRY_DIRECTORY;
     }
     memset(f->name,0,sizeof(f->name));
-    f->len=n;memcpy(f->name,(dest?dest:src)+1,n+1);
+    f->parent=parent;f->len=n;memcpy(f->name,leaf,n+1);
     return submit(v,next);
 }
 static int remove_impl(Volume *v,const char *path)
@@ -78,6 +110,9 @@ static int remove_impl(Volume *v,const char *path)
     unsigned n=0;int i=lookup(v->state,path,&n);
     if(i<0)return i==-2?IFS_FS_INVALID:IFS_FS_NOT_FOUND;
     State *s=clone_state(v);if(!s)return IFS_FS_NO_MEMORY;
+    if(s->file[i].directory&&children(s,s->file[i].oid)){
+        release(v,s);return IFS_FS_BUSY;
+    }
     zero_bytes(s->file+i,sizeof(File));return submit(v,s);
 }
 /* A candidate span may intersect several files or previous plan
@@ -92,7 +127,7 @@ static unsigned conflict_end(const State *s,const Plan *q,unsigned b,unsigned n)
     for(unsigned i=0;i<FILES;i++){
         const File *f=s->file+i;
         for(unsigned j=0;j<f->count;j++){
-            unsigned next=overlap(b,n,f->run[j].at,f->run[j].n);
+            unsigned next=overlap(b,n,s->run[f->base+j].at,s->run[f->base+j].n);
             if(next>end)end=next;
         }
     }
@@ -114,12 +149,12 @@ static unsigned choose(const State *s,const Plan *q,unsigned n)
 }
 static int vacant(const State *s,const Plan *q,unsigned b,unsigned n)
 {return b>=s->first&&b<=s->end&&n<=s->end-b&&!conflict_end(s,q,b,n);}
-static int subrange(const File *f,File *next,unsigned start,unsigned end)
+static int subrange(const State *before,State *s,const File *f,File *next,unsigned start,unsigned end)
 {
     unsigned at=0;
     for(unsigned j=0;j<f->count&&at<end;j++){
-        unsigned stop=at+f->run[j].n,a=at>start?at:start,b=stop<end?stop:end;
-        if(a<b){int rc=add_run(next,f->run[j].at+a-at,b-a);if(rc)return rc;}
+        unsigned stop=at+before->run[f->base+j].n,a=at>start?at:start,b=stop<end?stop:end;
+        if(a<b){int rc=add_run(s,next,before->run[f->base+j].at+a-at,b-a);if(rc)return rc;}
         at=stop;
     }
     return at<end?IFS_FS_CORRUPT:0;
@@ -136,16 +171,25 @@ static int replace(Volume *v,unsigned i,uint64_t at,const uint8_t *src,
     unsigned count=end-first,start=dest?dest:count?choose(before,NULL,count):0;
     if(count&&!vacant(before,NULL,start,count))return IFS_FS_NO_SPACE;
     State *s=clone_state(v);if(!s)return IFS_FS_NO_MEMORY;
-    File *f=s->file+i;f->size=size;f->count=0;
+    /* Repack all other extents, then assemble the modified stream. Never
+     * recycle an extent in the old checkpoint before the new one commits. */
+    s->used=0;
+    for(unsigned j=0;j<FILES;j++){
+        if(j==i)continue;
+        File *p=s->file+j;
+        if(p->count)memcpy(s->run+s->used,before->run+p->base,p->count*sizeof(Run));
+        p->base=s->used;s->used+=p->count;
+    }
+    File *f=s->file+i;f->size=size;f->count=0;f->base=s->used;
     if(!dest)f->stamp=now(v);
-    int rc=subrange(old,f,0,first);
-    if(!rc)rc=add_run(f,start,count);
-    if(!rc&&total>end)rc=subrange(old,f,end,total);
+    int rc=subrange(before,s,old,f,0,first);
+    if(!rc)rc=add_run(s,f,start,count);
+    if(!rc&&total>end)rc=subrange(before,s,old,f,end,total);
     uint8_t page[B];
     for(unsigned j=0;!rc&&j<count;j++){
         unsigned logical=first+j,lo=logical*B,hi=lo+B;
         if(lo<old->size&&(lo<at||hi>at+n)){
-            unsigned b=ptr_at(old,logical);
+            unsigned b=ptr_at(before,old,logical);
             if(!b){rc=IFS_FS_CORRUPT;break;}
             rc=disk_block(v,b,page);if(rc)break;
             if(hi>old->size)zero_bytes(page+(old->size-lo),hi-old->size);
@@ -163,11 +207,12 @@ static int change_data(Volume *v,const char *path,uint64_t at,const void *src,un
 {
     int rc=writable(v);if(rc)return rc;
     if(!src&&n)return IFS_FS_INVALID;
-    if(at>MAX_DATA*B||n>MAX_DATA*B-at)return IFS_FS_NO_SPACE;
+    if(at>v->h->volume_bytes||n>v->h->volume_bytes-at)return IFS_FS_NO_SPACE;
     State *s=v->state;unsigned len;
     int i=lookup(s,path,&len);
     if(i<0)return i==-2?IFS_FS_INVALID:IFS_FS_NOT_FOUND;
     File *f=s->file+i;
+    if(f->directory)return IFS_FS_INVALID;
     if((!resize&&!n)||(resize&&at==f->size))return 0;
     unsigned size=resize||at+n>f->size?(unsigned)(at+n):f->size;
     return replace(v,(unsigned)i,at,src,n,0,size);

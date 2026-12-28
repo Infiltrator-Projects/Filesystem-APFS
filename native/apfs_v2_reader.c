@@ -362,7 +362,7 @@ static int locate(IfsApfsReader *r,const char *path,uint64_t *oid,
     const char *p=path;
     *base="/";*base_bytes=1u;
     if(!*++p)goto done;
-    for(unsigned depth=0u;depth<64u;++depth){
+    while(*p){
         const char *start=p;
         while(*p && *p!='/'){
             if((size_t)(p-start)>=255u)return IFS_FS_INVALID;

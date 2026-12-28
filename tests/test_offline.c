@@ -155,9 +155,50 @@ int main(int argc,char **argv)
     CHECK(!core->read(mount,"/tail",0,got,65537)&&!memcmp(got,src,511)&&got[65536]=='Z');
     for(unsigned i=511;i<65536;i++)CHECK(!got[i]);
     CHECK(!core->remove(mount,"/tail"));
+    CHECK(info.max_name_bytes==255);
+    CHECK(!core->create(mount,"/catalogue",IFS_FS_ENTRY_DIRECTORY));
+    CHECK(!core->create(mount,"/catalogue/branches",IFS_FS_ENTRY_DIRECTORY));
+    CHECK(core->rename(mount,"/catalogue","/catalogue/branches/loop")==IFS_FS_INVALID);
+    CHECK(core->remove(mount,"/catalogue")==IFS_FS_BUSY);
+    CHECK(core->create(mount,"/missing/file",IFS_FS_ENTRY_FILE)==IFS_FS_NOT_FOUND);
+    CHECK(core->write(mount,"/catalogue",0,"!",1)==IFS_FS_INVALID);
+    CHECK(!core->create(mount,"/catalogue/deep",IFS_FS_ENTRY_FILE));
+    CHECK(!core->write(mount,"/catalogue/deep",0,"HERE",4));
+    CHECK(!core->rename(mount,"/catalogue/deep","/catalogue/branches/renamed"));
+    CHECK(!core->rename(mount,"/catalogue","/tree"));
+    CHECK(core->create(mount,"/tree/bad\300\200",IFS_FS_ENTRY_FILE)==IFS_FS_INVALID);
+    char dest[300]="/tree/";
+    memset(dest+6,'x',255);dest[261]=0;
+    CHECK(!core->create(mount,dest,IFS_FS_ENTRY_FILE));
+    CHECK(!core->write(mount,dest,0,"LONG",4));
+    dest[261]='x';dest[262]=0;
+    CHECK(core->create(mount,dest,IFS_FS_ENTRY_FILE)==IFS_FS_INVALID);
+    dest[261]=0;
+    for(unsigned i=0;i<39;i++){
+        char path2[64];snprintf(path2,sizeof(path2),"/tree/branches/item-%03u",i);
+        CHECK(!core->create(mount,path2,IFS_FS_ENTRY_FILE));
+        CHECK(!core->write(mount,path2,0,&i,sizeof(i)));
+    }
+    CHECK(!core->create(mount,"/interleaved",IFS_FS_ENTRY_FILE));
+    CHECK(!core->create(mount,"/beside",IFS_FS_ENTRY_FILE));
+    for(unsigned i=0;i<40;i++){
+        CHECK(!core->write(mount,"/interleaved",4096*i,src+4096*i,4096));
+        CHECK(!core->write(mount,"/beside",4096*i,src+4096*i,4096));
+    }
+    CHECK(!core->create(mount,"/large-file",IFS_FS_ENTRY_FILE));
+    CHECK(!core->write(mount,"/large-file",(65u<<20)-1,"Z",1));
+    CHECK(!vol->check(mount,0,&count)&&!count);
     CHECK(!core->unmount(mount));
     CHECK(!core->mount(&ro,&mount,&info));
     CHECK(core->read(mount,"/tail",0,got,1)==IFS_FS_NOT_FOUND);
+    CHECK(!core->read(mount,"/tree/branches/renamed",0,got,4)&&!memcmp(got,"HERE",4));
+    CHECK(!core->read(mount,dest,0,got,4)&&!memcmp(got,"LONG",4));
+    CHECK(!core->read(mount,"/tree/branches/item-038",0,got,4)&&got[0]==38);
+    CHECK(!core->read(mount,"/large-file",(65u<<20)-2,got,2)&&got[0]==0&&got[1]=='Z');
+    CHECK(!core->read(mount,"/interleaved",0,got,40*4096)&&!memcmp(got,src,40*4096));
+    IfsFsExtentV2 extents[64];unsigned found=0;
+    CHECK(!d->map(mount,"/interleaved",0,extents,64,&found)&&found>32);
+    printf("APFS directories, 255-byte names, 65 MiB file, %u extents and remount PASS\n",found);
     CHECK(!core->unmount(mount));
     printf("APFS paired checkpoint format and ownership validation sector %u PASS\n",m.sector);
     result=0;

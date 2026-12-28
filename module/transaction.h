@@ -73,7 +73,8 @@ static int prepare(State *s,Image *m)
     f64(raw+88,volume_blocks);f16(raw+96,5u);f32(raw+104,6u);
     f16(raw+112,1u);f32(raw+116,2u);f32(raw+120,F_PHYS|2u);
     f32(raw+124,F_PHYS|2u);f64(raw+128,co+3u);f64(raw+136,F_CAT);
-    f64(raw+144,co+6u);f64(raw+152,co+7u);f64(raw+176,s->next);f64(raw+184,m->owners);
+    f64(raw+144,co+6u);f64(raw+152,co+7u);f64(raw+176,s->next);f64(raw+184,m->owners-m->dirs);
+    f64(raw+192,m->dirs);
     memcpy(raw+240,s->uuid+16,16u);f64(raw+264,1u);
     memcpy(raw+272,"InfiltratorOS APFS",18u);f64(raw+304,s->created);f64(raw+312,1u);
     memcpy(raw+704,s->label,128);f32(raw+960,3u);WRITE(co+2u,1);

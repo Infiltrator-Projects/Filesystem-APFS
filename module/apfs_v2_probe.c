@@ -74,7 +74,7 @@ static int volume_fill(const MountedApfs *volume, IfsFsVolumeInfoV2 *info)
         info->structure_bytes < sizeof(*info))
         return IFS_FS_INVALID;
     info->variant = 1u;
-    info->max_name_bytes = volume->state?63u:255u;
+    info->max_name_bytes = 255u;
     info->block_bytes = volume->media.block_size;
     info->total_bytes = volume->media.block_count *
                         (uint64_t)volume->media.block_size;

@@ -3,25 +3,39 @@ static int legal(const char *name,unsigned n)
 {
     if(!n||n>NAME_LIMIT||(n==1&&name[0]=='.')||
        (n==2&&name[0]=='.'&&name[1]=='.'))return 0;
-    for(unsigned i=0;i<n;i++)if(name[i]<32||name[i]>126||name[i]=='/'||name[i]==':')return 0;
+    /* Reject malformed UTF-8, including overlong and surrogate encodings. */
+    for(unsigned i=0;i<n;){
+        unsigned c=(uint8_t)name[i++];
+        if(!c||c=='/')return 0;
+        if(c<128)continue;
+        if(c<194||c>244)return 0;
+        unsigned extra=c<224?1:c<240?2:3;
+        if(extra>n-i)return 0;
+        unsigned first=(uint8_t)name[i];
+        if((c==224&&first<160)||(c==237&&first>=160)||
+           (c==240&&first<144)||(c==244&&first>=144))return 0;
+        while(extra--)if(((uint8_t)name[i++]&192)!=128)return 0;
+    }
     return 1;
 }
-static int add_run(File *f,unsigned b,unsigned n)
+static int add_run(State *s,File *f,unsigned b,unsigned n)
 {
     if(!n)return 0;
     if(f->count){
-        Run *last=f->run+f->count-1;
+        if(f->base+f->count!=s->used)return IFS_FS_CORRUPT;
+        Run *last=s->run+f->base+f->count-1;
         if(last->at+last->n==b){last->n+=n;return 0;}
     }
-    if(f->count>=RUNS)return IFS_FS_NO_SPACE;
-    f->run[f->count++]=(Run){b,n};return 0;
+    if(s->used>=RECORDS)return IFS_FS_NO_SPACE;
+    if(!f->count)f->base=s->used;
+    s->run[s->used++]=(Run){b,n};f->count++;return 0;
 }
 
-static unsigned ptr_at(const File *f,unsigned k)
+static unsigned ptr_at(const State *s,const File *f,unsigned k)
 {
     for(unsigned j=0;j<f->count;j++){
-        if(k<f->run[j].n)return f->run[j].at+k;
-        k-=f->run[j].n;
+        if(k<s->run[f->base+j].n)return s->run[f->base+j].at+k;
+        k-=s->run[f->base+j].n;
     }
     return 0;
 }
@@ -38,24 +52,30 @@ static int decode_leaf(State *s,const uint8_t *page)
         if(oid<16)continue;
         if(oid>=s->next)return IFS_FS_CORRUPT;
         if(kind==3){
-            if(r->value_len<152||r->key_len!=8||infiltratr_load_le16(p+92)!=2||
-               p[96]!=4||p[100]!=8)return IFS_FS_CORRUPT;
+            if(r->value_len<108||r->key_len!=8||infiltratr_load_le64(p)>UINT32_MAX||
+               p[96]!=4)return IFS_FS_CORRUPT;
+            unsigned dir=infiltratr_load_le16(p+80)==0040755;
+            if(infiltratr_load_le16(p+92)!=(dir?1u:2u)||(!dir&&p[100]!=8))
+                return IFS_FS_CORRUPT;
             unsigned len=infiltratr_load_le16(p+98);
             if(!len||len>NAME_LIMIT+1)return IFS_FS_CORRUPT;
             unsigned pad=(len+7)&~7u;
-            if(r->value_len!=144+pad||!legal((const char*)p+104,len-1)||
-               infiltratr_load_le64(p+104+pad)>MAX_DATA*B)return IFS_FS_CORRUPT;
+            unsigned off=dir?100u:104u;
+            if(r->value_len!=(dir?100u:144u)+pad||!legal((const char*)p+off,len-1)||
+               (!dir&&infiltratr_load_le64(p+104+pad)>(uint64_t)s->end*B))
+                return IFS_FS_CORRUPT;
             unsigned i=0;while(i<FILES&&s->file[i].len)i++;
             if(i==FILES)return IFS_FS_NO_SPACE;
             File *f=s->file+i;
-            f->len=len-1;memcpy(f->name,p+104,f->len);f->oid=(unsigned)oid;
-            f->stamp=infiltratr_load_le64(p+24);f->size=infiltratr_load_le32(p+104+pad);
+            f->parent=infiltratr_load_le32(p);f->directory=dir;
+            f->len=len-1;memcpy(f->name,p+off,f->len);f->oid=(unsigned)oid;
+            f->stamp=infiltratr_load_le64(p+24);f->size=dir?0:infiltratr_load_le32(p+104+pad);
         }else if(kind==8){
             if(r->key_len!=16||r->value_len!=24)return IFS_FS_CORRUPT;
             unsigned i=0;while(i<FILES&&s->file[i].oid!=oid)i++;
             uint64_t at=infiltratr_load_le64(p+8),bytes=infiltratr_load_le64(p);
-            if(i==FILES||at>=s->end||!bytes||bytes%B||bytes>MAX_DATA*B)return IFS_FS_CORRUPT;
-            rc=add_run(s->file+i,(unsigned)at,(unsigned)(bytes/B));if(rc)return rc;
+            if(i==FILES||at>=s->end||!bytes||bytes%B||bytes>(uint64_t)(s->end-at)*B)return IFS_FS_CORRUPT;
+            rc=add_run(s,s->file+i,(unsigned)at,(unsigned)(bytes/B));if(rc)return rc;
         }
     }
     return 0;

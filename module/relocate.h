@@ -17,7 +17,7 @@ static int plan_impl(Volume *v,const char *path,uint32_t policy,void **out)
         File *f=s->file+i;
         if(!f->size||(only>=0&&(unsigned)only!=i))continue;
         unsigned n=blocks(f->size),gap=policy?(n+9)/10:0;
-        unsigned b=f->run[0].at;
+        unsigned b=s->run[f->base].at;
         unsigned move=f->count!=1||!vacant(s,q,b+n,gap);
         if(move){
             b=choose(s,q,n+gap);
@@ -27,7 +27,7 @@ static int plan_impl(Volume *v,const char *path,uint32_t policy,void **out)
         /* The next transaction may use extents freed by this commit.
          * Keep this file and its reserved growth tail in the simulation.
          * Execution rechecks every destination against the live tree. */
-        if(move){f->count=1;f->run[0]=(Run){b,n};}
+        if(move){f->count=1;s->run[f->base]=(Run){b,n};}
     }
     release(v,s);
     if(rc)release(v,q);
@@ -54,7 +54,7 @@ static int run_plan(Volume *v,void *identity,uint64_t *moved)
             int rc=replace(v,x->file,0,NULL,0,x->start,x->size);if(rc)return rc;
             *moved+=x->size;
         }
-        if(f->count!=1||f->run[0].at!=x->start||f->run[0].n!=x->count||
+        if(f->count!=1||s->run[f->base].at!=x->start||s->run[f->base].n!=x->count||
            !vacant(s,NULL,x->start+x->count,x->gap))return IFS_FS_CORRUPT;
         if(moved&&j==q->done)q->done++;
     }

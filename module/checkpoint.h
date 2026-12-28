@@ -3,24 +3,30 @@
  * follow the Apple File System Reference. The two generations use distinct
  * descriptor pairs, ephemeral objects, CIBs, IP maps and physical trees.
  */
-enum { B=4096, FILES=20, RUNS=32, NAME_LIMIT=63, MAX_DATA=16384,
-       MAX_NODES=48, MAX_BLOCKS=MAX_NODES+26, MAX_LEAVES=24 };
+/* The existing checkpoint banks each have 48 physical blocks. A catalogue
+ * leaf has a 512-byte table of 8-byte entries. Size the decode workspace
+ * from these bounds; the trees themselves decide whether an edit fits. */
+enum { B=4096, NAME_LIMIT=255, MAX_NODES=48, MAX_BLOCKS=MAX_NODES+26,
+       MAX_LEAVES=24, RECORDS=MAX_LEAVES*(512/8),
+       FILES=MAX_LEAVES*(B-56-512)/(8+104+8+11+18+8)+1 };
 typedef struct {unsigned at,n;} Run;
 typedef struct {
     char name[NAME_LIMIT+1];
     unsigned len,size,count,oid;
     uint64_t stamp;
-    Run run[RUNS];
+    unsigned base,parent,directory;
 } File;
 typedef struct {
     unsigned end,chunks,first,ib,ip,bank,co,desc,data,cib,pool,free,next;
     uint64_t xid,created;
     uint8_t uuid[32],label[128];
+    unsigned used;
+    Run run[RECORDS];
     File file[FILES];
 } State;
 typedef struct {
     uint8_t bytes[MAX_BLOCKS][B],maps[16][B],nx[B];
-    unsigned addr[MAX_BLOCKS],n,meta,live,owners,leaves;
+    unsigned addr[MAX_BLOCKS],n,meta,live,owners,leaves,dirs;
     FormatNode root,leaf;
 } Image;
 typedef MountedApfs Volume;
