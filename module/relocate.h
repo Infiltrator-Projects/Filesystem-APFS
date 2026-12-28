@@ -24,6 +24,10 @@ static int plan_impl(Volume *v,const char *path,uint32_t policy,void **out)
             if(!b){rc=IFS_FS_NO_SPACE;break;}
         }
         q->move[q->n++]=(Move){i,b,n,gap,f->size,move};
+        /* The next transaction may use extents freed by this commit.
+         * Keep this file and its reserved growth tail in the simulation.
+         * Execution rechecks every destination against the live tree. */
+        if(move){f->count=1;f->run[0]=(Run){b,n};}
     }
     release(v,s);
     if(rc)release(v,q);
