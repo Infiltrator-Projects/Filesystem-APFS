@@ -23,11 +23,15 @@ NX superblocks, checkpoint descriptors, object maps, space manager and catalogue
 
 ## 3. Common V2 implementation and capabilities
 
-The hosted descriptor exports read-only CORE probe, mount/unmount, stat, list and read; VOLUME query, label retrieval and native format; METADATA mode retrieval; and DEFRAG extent map only. The same bounded namespace reader is built into the freestanding ELF embedded in the carrier. Neither profile establishes arbitrary APFS namespace coverage. The hosted format and map callbacks do not establish writable mounting, relocation or journal/checkpoint recovery. Independent container tests exercise multiple transfer sizes. The canonical entry point is `infiltrator_filesystem_api_v2`. Consumers must negotiate the actual profile and operation masks and use bounded, partition-relative host I/O. A source-level callback does not by itself establish that every format variant or host profile is qualified.
+The production module exposes the full Common V2 CORE, volume format, query, label read, check, primary-copy repair and sync, mode readback, allocation reporting, extent mapping and relocation. Both the single-leaf and indexed catalogues use the same file reader. All production I/O goes through the host. Foreign media that pass the original bounded analyser remain read-only.
 
 ## 4. Integrity, mutation, allocation and recovery
 
-Encrypted volumes, complex checkpoint and snapshot combinations and arbitrary namespace mutation require explicit qualification. Check the feature set and profile mask rather than inferring production BOOT eligibility from the carrier. For destructive operations, require the applicable exclusive writable host, durability contract and format-specific validation. Never silently substitute a kernel or FUSE driver or treat a rejected or unavailable operation as success. Preserve original disk-format semantics; relocation and recovery are separate from ordinary file I/O.
+The writer accepts only the verified single-device, one-volume, case-sensitive, unencrypted profile. It requires an exclusive durable host and compares the reconstructed current checkpoint against all its native metadata, including object maps, catalogue and extent-reference trees, CIB, space manager and allocation bitmaps. The volume spans 128 MiB through 2 GiB with 4096-byte blocks. The offline writer allows 20 regular root files with 1–63 printable ASCII bytes per name excluding slash and colon, 64 MiB per file and 32 physical runs per file. Metadata capacity and contiguous free space also bound writes and relocation.
+
+New data, a disjoint set of metadata objects and the new checkpoint descriptor are made durable before the block-zero copy is refreshed. The repair operation refreshes a stale block-zero copy only after validating the new checkpoint. The fault tests target four ordered flush points under each policy. They do not cover torn sectors or storage that falsely acknowledges flushes. Snapshots, encryption, arbitrary foreign-media updates, general tree repair and original Apple OS interchange are unqualified.
+
+The package workflow runs the actual Defragmenter worker against the extracted module, checks populated images with apfsck and exercises process interruption and subsequent recovery. The independent tools are test-only.
 
 ## 5. Build, installation and release
 
