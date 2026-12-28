@@ -15,6 +15,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <string.h>
+#include "apfs_unicode.h"
 #define LE16 infiltratr_load_le16
 #define LE32 infiltratr_load_le32
 #define LE64 infiltratr_load_le64
@@ -50,6 +51,7 @@ struct IfsApfsReader {
     uint64_t blocks, xid;
     uint32_t block_size, records;
     uint8_t label[256];
+    unsigned name_flags;
 };
 static void *allocate(IfsApfsReader *r,size_t n)
 {
@@ -270,7 +272,7 @@ int ifs_apfs_snapshot(const IfsFsHostRuntimeV2 *host,const uint8_t *label,uint64
     }
     *out=r;return 0;
 }
-static int decode_drec(const Record *record,uint64_t parent,
+static int decode_drec(IfsApfsReader *r,const Record *record,uint64_t parent,
                        const uint8_t **name,uint32_t *name_bytes,
                        uint64_t *child)
 {
@@ -279,15 +281,25 @@ static int decode_drec(const Record *record,uint64_t parent,
     uint64_t hdr=LE64(record->key);
     if((hdr&APFS_KEY_ID_MASK)!=parent ||
        hdr>>60u!=APFS_KEY_DREC)return IFS_FS_NOT_FOUND;
-    uint32_t length=LE16(record->key+8);
-    if(!length || length>256u || length!=(uint32_t)record->key_len-10u ||
-       record->key[10u+length-1u]!=0u ||
-       memchr(record->key+10u,0,length-1u) ||
-       memchr(record->key+10u,'/',length-1u))
-        return IFS_FS_CORRUPT;
+    unsigned header=r->name_flags?12u:10u;
+    if(record->key_len<header)return IFS_FS_CORRUPT;
+    uint32_t packed=r->name_flags?LE32(record->key+8):LE16(record->key+8);
+    uint32_t length=r->name_flags?(packed&1023u):packed;
+    const uint8_t *text=record->key+header;
+    if(length<2||length>(r->name_flags?1023u:256u)||length!=record->key_len-header||
+       text[length-1]||memchr(text,0,length-1)||memchr(text,'/',length-1))return IFS_FS_CORRUPT;
+    if(r->name_flags){
+        uint32_t *norm=allocate(r,4*length*sizeof(uint32_t));
+        if(!norm)return IFS_FS_NO_MEMORY;
+        size_t count=0;
+        int valid=normalized_name(text,length-1,r->name_flags&1u,norm,&count)&&
+                  (packed&~1023u)==directory_hash(norm,count);
+        release(r,norm);
+        if(!valid)return IFS_FS_CORRUPT;
+    }
     uint64_t target=LE64(record->value);
     if(!target)return IFS_FS_CORRUPT;
-    *name=record->key+10u;*name_bytes=length-1u;
+    *name=text;*name_bytes=length-1u;
     *child=target;return IFS_FS_OK;
 }
 static int inode_for(IfsApfsReader *r,uint64_t target,Inode *result)
@@ -365,7 +377,7 @@ static int locate(IfsApfsReader *r,const char *path,uint64_t *oid,
     while(*p){
         const char *start=p;
         while(*p && *p!='/'){
-            if((size_t)(p-start)>=255u)return IFS_FS_INVALID;
+            if((size_t)(p-start)>=(r->name_flags?1022u:255u))return IFS_FS_INVALID;
             ++p;
         }
         uint32_t n=(uint32_t)(p-start);
@@ -389,10 +401,22 @@ static int locate(IfsApfsReader *r,const char *path,uint64_t *oid,
             if(record.key_len<8u||LE64(record.key)>>60u!=APFS_KEY_DREC)
                 continue;
             const uint8_t *name;uint32_t length;uint64_t child;
-            rc=decode_drec(&record,current,&name,&length,&child);
+            rc=decode_drec(r,&record,current,&name,&length,&child);
             if(rc==IFS_FS_NOT_FOUND)continue;
             if(rc!=IFS_FS_OK)return rc;
-            if(length==n&&!memcmp(name,start,n)){
+            int match=length==n&&!memcmp(name,start,n);
+            if(!match&&r->name_flags){
+                uint32_t *a=allocate(r,4*(length+n)*sizeof(uint32_t));
+                if(!a)return IFS_FS_NO_MEMORY;
+                uint32_t *b=a+4*length;
+                size_t x=0,y=0;
+                int valid=normalized_name(name,length,r->name_flags&1u,a,&x)&&
+                    normalized_name((const uint8_t *)start,n,r->name_flags&1u,b,&y);
+                match=valid&&x==y&&!memcmp(a,b,x*sizeof(uint32_t));
+                release(r,a);
+                if(!valid)return IFS_FS_INVALID;
+            }
+            if(match){
                 if(found)return IFS_FS_CORRUPT;
                 matched_child=child;
                 found=1;
@@ -487,7 +511,7 @@ int ifs_apfs_reader_list(IfsApfsReader *r,const char *path,uint32_t index,
         if(record.key_len<8u||LE64(record.key)>>60u!=APFS_KEY_DREC)
             continue;
         const uint8_t *name;uint32_t bytes;uint64_t child;
-        rc=decode_drec(&record,oid,&name,&bytes,&child);
+        rc=decode_drec(r,&record,oid,&name,&bytes,&child);
         if(rc==IFS_FS_NOT_FOUND)continue;
         if(rc!=IFS_FS_OK)return rc;
         if(index--!=0u)continue;
@@ -686,11 +710,12 @@ int ifs_apfs_reader_open(const IfsFsHostRuntimeV2 *host,IfsApfsReader **output,
        LE64(volume+8u)!=volume_oid || LE64(volume+16u)>r->xid){
         rc=IFS_FS_CORRUPT;goto done;
     }
-    if(LE64(volume+40u) || LE64(volume+48u) ||
-       LE64(volume+56u) || LE64(volume+216u) ||
+    if((LE64(volume+40u)&~UINT64_C(2)) || LE64(volume+48u) ||
+       (LE64(volume+56u)&~UINT64_C(9)) || LE64(volume+216u) ||
        !(LE64(volume+264u)&APFS_FEATURE_UNENCRYPTED)){
         rc=IFS_FS_UNSUPPORTED;goto done;
     }
+    r->name_flags=(unsigned)LE64(volume+56u);
     /* The volume name belongs to the selected, checksum-validated APSB,
      * not the container superblock or an obsolete checkpoint. */
     memcpy(r->label,volume+704u,sizeof(r->label));

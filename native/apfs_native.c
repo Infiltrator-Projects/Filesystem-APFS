@@ -1176,11 +1176,10 @@ static int analyse_reader(Reader *reader, ApfsAnalysis *analysis,
     const uint64_t fs_flags = infiltratr_load_le64(volume + 264U);
     const uint64_t volume_omap = infiltratr_load_le64(volume + 128U);
     const uint64_t root_oid = infiltratr_load_le64(volume + 136U);
-    /* This provider has no implementation of volume feature, snapshot,
-     * encryption or incompatible-layout semantics. Report UNSUPPORTED for
-     * otherwise readable metadata, not damage to the physical device. */
-    if (volume_features != 0U || volume_rocompat != 0U ||
-        volume_incompat != 0U || snapshot_count != 0U ||
+    /* The read-only catalog understands both plain and hashed names.
+     * Sibling-map metadata does not change data stream ownership. */
+    if ((volume_features & ~UINT64_C(2)) || volume_rocompat != 0U ||
+        (volume_incompat & ~UINT64_C(9)) || snapshot_count != 0U ||
         (fs_flags & APFS_FS_UNENCRYPTED) == 0U) {
         if (reader->v2_policy_error)
             *reader->v2_policy_error = IFS_FS_UNSUPPORTED;
