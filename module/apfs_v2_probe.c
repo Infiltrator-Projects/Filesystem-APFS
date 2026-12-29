@@ -3,7 +3,7 @@
  * Mutations require a fully reconstructed single-volume checkpoint.
  */
 #include <infiltratr/filesystem_module_v2.h>
-#include <infiltratr/filesystem_partition_provider_v2.h>
+#include "filesystem_partition_provider_v2.h"
 #include "apfs_native.h"
 #include "apfs_disk.h"
 #include "apfs_v2_reader.h"
