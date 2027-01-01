@@ -167,7 +167,6 @@ if(BUILD_TESTING)
             "$<TARGET_FILE:apfs-driver>")
 endif()
 
-install(TARGETS apfs-driver LIBRARY DESTINATION /System/Filesystems)
+install(TARGETS apfs-driver LIBRARY DESTINATION /System/Libraries/Filesystems)
 install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/docs/APFS.pdf"
-  DESTINATION /System/Resources/Documentation
-  RENAME Filesystem-APFS.pdf)
+  DESTINATION /System/Resources/Manuals/Filesystems RENAME "APFS.pdf")

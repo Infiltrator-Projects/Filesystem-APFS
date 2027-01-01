@@ -54,8 +54,8 @@ jobs:
           mkdir -p "$extract"
           dpkg-deb -x dist/*.deb "$extract"
           test "$(find "$extract" -type f | wc -l)" = 2
-          test -s "$extract/System/Filesystems/APFS.so"
-          bash tests/check_v2_exports.sh "$extract/System/Filesystems/APFS.so"
+          test -s "$extract/System/Libraries/Filesystems/APFS.so"
+          bash tests/check_v2_exports.sh "$extract/System/Libraries/Filesystems/APFS.so"
           test "$(find "$extract" -name '*.ko' | wc -l)" = 0
       - name: Native RUN contains only APFS.so and its PDF
         run: |
@@ -68,7 +68,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/native-root"
           dpkg-deb -x "$deb_file" "$RUNNER_TEMP/native-root"
           test "$(find "$RUNNER_TEMP/native-root" -type f | wc -l)" = 2
-          bash tests/check_v2_exports.sh "$RUNNER_TEMP/native-root/System/Filesystems/APFS.so"
+          bash tests/check_v2_exports.sh "$RUNNER_TEMP/native-root/System/Libraries/Filesystems/APFS.so"
           test "$(find "$RUNNER_TEMP/native-root" -name '*.ko' | wc -l)" = 0
       - name: Probe independently formatted containers using both installed packages and their embedded ELFs
         run: |
@@ -79,8 +79,8 @@ jobs:
           cc -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror -I"$work/include" tests/test_container_media.c -ldl -o "$RUNNER_TEMP/apfs-probe"
           cc -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror -I"$work/include" tests/test_format.c -ldl -o "$RUNNER_TEMP/apfs-format"
           for profile in portable native-root; do
-            sh tests/format_media.sh "$RUNNER_TEMP/apfs-format" "$RUNNER_TEMP/$profile/System/Filesystems/APFS.so" "$(command -v apfsck)"
-            bash tests/container-media.sh "$RUNNER_TEMP/apfs-probe" "$RUNNER_TEMP/$profile/System/Filesystems/APFS.so"
+            sh tests/format_media.sh "$RUNNER_TEMP/apfs-format" "$RUNNER_TEMP/$profile/System/Libraries/Filesystems/APFS.so" "$(command -v apfsck)"
+            bash tests/container-media.sh "$RUNNER_TEMP/apfs-probe" "$RUNNER_TEMP/$profile/System/Libraries/Filesystems/APFS.so"
           done
       - name: Verify exact standalone APFS V2 ELF from each packaged installer
         run: |
@@ -89,7 +89,7 @@ jobs:
           cmake -S . -B "$check" -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Release
           cmake --build "$check" --target apfs-firmware-v2-namespace-test apfs-driver --parallel 2
           for root in portable native-root; do
-            carrier="$RUNNER_TEMP/$root/System/Filesystems/APFS.so"
+            carrier="$RUNNER_TEMP/$root/System/Libraries/Filesystems/APFS.so"
             bash tests/check-single-driver.sh "$carrier"
             "$check/apfs-firmware-v2-namespace-test" "$carrier"
           done
@@ -104,10 +104,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test -s "$RUNNER_TEMP/portable/System/Filesystems/APFS.so"
+          test -s "$RUNNER_TEMP/portable/System/Libraries/Filesystems/APFS.so"
           work=$(mktemp -d)
           trap 'rm -rf "$work"' EXIT
-          export IFS_TEST_MODULE_PARENT="$RUNNER_TEMP/portable/System"
+          export IFS_TEST_MODULE_PARENT="$RUNNER_TEMP/portable/System/Libraries"
           module="$IFS_TEST_MODULE_PARENT/Filesystems/APFS.so"
           test -s "$module"
           bash tests/check-single-driver.sh "$module"
