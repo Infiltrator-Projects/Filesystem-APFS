@@ -424,22 +424,35 @@ static const IfsFsDefragOpsV2 defrag_ops={
     .map=native_map,.plan=file_plan,.execute=file_execute,.verify=file_verify,
     .recover=recover_volume,.release_plan=file_release
 };
-static const IfsFsCoreOpsV2 core = {
-    .header = { IFS_FS_GROUP_ABI_V2, sizeof(IfsFsCoreOpsV2),
-                IFS_FS_GROUP_CORE, 0, IFS_FS_CORE_ALL },
-    .create=create_file,.write=write_file,.truncate=truncate_file,.remove=remove_file,.rename=rename_file,
-    .probe = apfs_v2_probe,
-    .mount = native_mount,
-    .unmount = native_unmount,
-    .stat = native_stat,
-    .directory_entry = native_list,
-    .read = native_read
+#include "filesystem_identity_v2.h"
+
+static int identify_format_v2(const IfsFsHostRuntimeV2 *h)
+{
+    uint8_t b[4];
+    int rc = ifs_id_read(h, 32u, b, sizeof b);
+    if (rc) return rc;
+    return ifs_id_bytes(b, "NXSB", 4) ? IFS_FS_OK : IFS_FS_NOT_FOUND;
+}
+
+static const IfsFsIdentityCoreV2 core = {
+    {
+        .header = { IFS_FS_GROUP_ABI_V2, sizeof(IfsFsIdentityCoreV2),
+                    IFS_FS_GROUP_CORE, 0, IFS_FS_CORE_ALL },
+        .create=create_file,.write=write_file,.truncate=truncate_file,.remove=remove_file,.rename=rename_file,
+        .probe = apfs_v2_probe,
+        .mount = native_mount,
+        .unmount = native_unmount,
+        .stat = native_stat,
+        .directory_entry = native_list,
+        .read = native_read
+    },
+    IFS_FS_IDENTITY_TAG_V2, identify_format_v2
 };
 static const IfsFsGroupHeaderV2 *query(uint32_t id, uint32_t lo, uint32_t hi) {
     if (lo > IFS_FS_GROUP_ABI_V2 || hi < IFS_FS_GROUP_ABI_V2)
         return NULL;
     if (id == IFS_FS_GROUP_ALLOCATION) return &allocation_ops.header;
-    if (id == IFS_FS_GROUP_CORE) return &core.header;
+    if (id == IFS_FS_GROUP_CORE) return &core.base.header;
     if (id == IFS_FS_GROUP_FORMAT_PROFILE) return &format_profile_group.header;
     if (id == IFS_FS_GROUP_VOLUME) return &volume_ops.header;
     if (id == IFS_FS_GROUP_METADATA) return &metadata_ops.header;
