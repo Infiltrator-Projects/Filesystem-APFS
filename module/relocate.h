@@ -1,12 +1,26 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-static uintptr_t token;
+#include <stdatomic.h>
+/* Concurrent read-only mounts may request plans. Never issue an old
+ * handle again, including after an exhausted identifier space. */
+static _Atomic(uintptr_t) token;
+static uintptr_t next_token(void)
+{
+    uintptr_t last=atomic_load(&token);
+    while(last!=UINTPTR_MAX){
+        if(atomic_compare_exchange_weak(&token,&last,last+1u))return last+1u;
+    }
+    return 0;
+}
 static int plan_impl(Volume *v,const char *path,uint32_t policy,void **out)
 {
     if(!out)return IFS_FS_INVALID;
     *out=NULL;
     if(!path||path[0]!='/'||(policy&&policy!=10))return IFS_FS_INVALID;
-    int rc=writable(v);if(rc)return rc;
-    if(token==UINTPTR_MAX)return IFS_FS_BUSY;
+    /* Analysis computes a plan without writing. Execution requires
+     * a new plan on an exclusive writer mount. */
+    if(!v->state)return IFS_FS_UNSUPPORTED;
+    if(v->dirty||v->plan)return IFS_FS_BUSY;
+    int rc=0;
     State *s=clone_state(v);if(!s)return IFS_FS_NO_MEMORY;
     Plan *q=reserve(v,sizeof(*q));if(!q){release(v,s);return IFS_FS_NO_MEMORY;}
     memset(q,0,sizeof(*q));
@@ -30,8 +44,9 @@ static int plan_impl(Volume *v,const char *path,uint32_t policy,void **out)
         if(move){f->count=1;s->run[f->base]=(Run){b,n};}
     }
     release(v,s);
+    if(!rc&&!(q->id=next_token()))rc=IFS_FS_BUSY;
     if(rc)release(v,q);
-    else{v->plan=q;q->id=++token;*out=(void *)q->id;}
+    else{v->plan=q;*out=(void *)q->id;}
     return rc;
 }
 static int run_plan(Volume *v,void *identity,uint64_t *moved)
@@ -39,6 +54,7 @@ static int run_plan(Volume *v,void *identity,uint64_t *moved)
     if(!v->plan)return IFS_FS_INVALID;
     Plan *q=v->plan;
     if(q->id!=(uintptr_t)identity)return IFS_FS_INVALID;
+    if(v->h->capabilities&IFS_FS_HOST_READ_ONLY)return IFS_FS_ACCESS;
     if(v->dirty||(!moved&&q->done!=q->n))return IFS_FS_BUSY;
     State *s=v->state;
     if(!moved){
